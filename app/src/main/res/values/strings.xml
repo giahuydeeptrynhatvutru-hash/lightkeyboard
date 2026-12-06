@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">LightKeyboard</string>
+    <string name="ime_name">LightKeyboard</string>
+    <string name="subtype_vi_vn">Tiếng Việt (Việt Nam) (QWERTY)</string>
+    <string name="qs_tile_keyboard">LightKeyboard</string>
+    <string name="touch_copy_service_label">LightKeyboard — Chạm để chép</string>
+    <string name="touch_copy_service_desc">Cho phép chạm trực tiếp lên màn hình để chọn và sao chép văn bản im lặng (không đọc thành tiếng), hoạt động cả trên ứng dụng bảo mật.</string>
+</resources>

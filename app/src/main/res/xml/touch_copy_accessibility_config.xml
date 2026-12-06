@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeViewHoverEnter|typeViewHoverExit|typeViewAccessibilityFocused|typeTouchExplorationGestureStart|typeTouchExplorationGestureEnd|typeTouchInteractionStart|typeTouchInteractionEnd|typeWindowStateChanged|typeWindowsChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagIncludeNotImportantViews|flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:canRequestFilterKeyEvents="true"
+    android:canRequestTouchExplorationMode="true"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/touch_copy_service_desc"
+    android:notificationTimeout="30"
+    android:settingsActivity="com.example.MainActivity" />

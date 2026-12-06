@@ -1,0 +1,6 @@
+{
+  "name": "LightKeyboard",
+  "description": "Bàn phím LightKeyboard hỗ trợ Telex & VNI, chủ đề tùy biến, Emoji, ghim Clipboard, trợ lý Gemini AI và NotebookLM theo nguồn.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
