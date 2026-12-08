@@ -35,6 +35,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
@@ -48,10 +49,28 @@ class KeyboardBrowserPanel(
     private val host: KeyboardFeaturePanels.HostCallbacks
 ) {
 
+    companion object {
+        private const val DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    }
+
     enum class SubView {
         SEARCH_HOME,
-        WEB_VIEW
+        WEB_VIEW,
+        TABS
     }
+
+    data class BrowserTab(
+        val id: Int,
+        var url: String = "",
+        var title: String = "",
+        var originalBeforeTranslateUrl: String = "",
+        var scrollY: Int = 0,
+        var pendingRestoreScrollY: Int = 0,
+        var desktopMode: Boolean = false,
+        var searchQueryDraft: String = "",
+        var webView: WebView? = null
+    )
 
     val searchBuffer = InlineTextBuffer()
     val webFieldBuffer = InlineTextBuffer()
@@ -67,13 +86,16 @@ class KeyboardBrowserPanel(
     private var dragStartRawY = 0f
     private var dragStartBodyPx = 0
 
-    private var currentUrl: String = ""
-    private var currentPageTitle: String = ""
-    private var originalBeforeTranslateUrl: String = ""
-    private var currentScrollY: Int = 0
-    private var pendingRestoreScrollY: Int = 0
-    private var webViewCreated: Boolean = false
-    private var webView: WebView? = null
+    private val tabs = mutableListOf(BrowserTab(id = 1))
+    private var activeTabIndex: Int = 0
+    private var nextTabId: Int = 2
+    private var lastNonTabsView: SubView = SubView.SEARCH_HOME
+    private var sessionRestoredOnStart: Boolean = false
+
+    private var textZoomPct: Int = BrowserStore.getTextZoomPct(context)
+    private var zoomBarVisible: Boolean = false
+    private var updatingZoomSeekBar: Boolean = false
+    private var menuVisible: Boolean = false
 
     private var inlineTarget = KeyboardFeaturePanels.InputTarget.HOST_APP
     private var lastSearchEditSig: String = ""
@@ -81,40 +103,82 @@ class KeyboardBrowserPanel(
     private var remoteSuggestions: List<String> = emptyList()
 
     private var cachedBackChevronIcon: Drawable? = null
+    private var cachedHomeIcon: Drawable? = null
     private var cachedRefreshIcon: Drawable? = null
     private var cachedCopyIcon: Drawable? = null
-    private var cachedCloseIcon: Drawable? = null
-    private var cachedTrashIcon: Drawable? = null
+    private var cachedMoreVertIcon: Drawable? = null
+    private var cachedNewTabIcon: Drawable? = null
+    private var cachedZoomIcon: Drawable? = null
+    private var cachedTranslateIcon: Drawable? = null
+    private var cachedDesktopIcon: Drawable? = null
+    private var cachedResetIcon: Drawable? = null
+    private var cachedCheckIcon: Drawable? = null
     private var cachedBrowserIcon: Drawable? = null
+    private var cachedTabCountIcon: Drawable? = null
+    private var cachedTabCountValue: Int = -1
     private var cachedIconColor: Int = Int.MIN_VALUE
 
-    // Views
+    // Root Views
     private lateinit var rootPanel: LinearLayout
     private lateinit var bodyFrame: FrameLayout
 
     // Search Home Views
     private lateinit var searchHomeContainer: LinearLayout
     private lateinit var btnSearchBack: ImageButton
-    private lateinit var btnRememberChip: Button
+    private lateinit var btnSearchTabSwitcher: ImageButton
     private lateinit var searchBarBox: LinearLayout
     private lateinit var searchScroll: MaxHeightScrollView
     private lateinit var searchDisplay: TextView
     private lateinit var btnClearSearch: TextView
-    private lateinit var btnGoSearch: Button
     private lateinit var historySuggestScroll: ScrollView
     private lateinit var historySuggestCol: LinearLayout
 
     // Web View Views
     private lateinit var webContainerRoot: LinearLayout
-    private lateinit var btnWebBack: ImageButton
-    private lateinit var btnWebReload: ImageButton
+    private lateinit var webTopBar: LinearLayout
+    private lateinit var btnWebHome: ImageButton
     private lateinit var urlPillLabel: TextView
-    private lateinit var btnTranslatePage: Button
-    private lateinit var btnCopyUrl: ImageButton
-    private lateinit var btnCloseBrowser: ImageButton
+    private lateinit var btnWebTabSwitcher: ImageButton
+    private lateinit var btnWebMenu: ImageButton
     private lateinit var webProgressBar: ProgressBar
+    private lateinit var zoomControlBar: LinearLayout
+    private lateinit var zoomSeekBar: SeekBar
+    private lateinit var zoomPctLabel: TextView
+    private lateinit var btnZoomOut: TextView
+    private lateinit var btnZoomIn: TextView
+    private lateinit var btnZoomReset: ImageButton
+    private lateinit var btnZoomClose: TextView
     private lateinit var webHostFrame: FrameLayout
     private lateinit var webFallbackLabel: TextView
+
+    // All Tabs View
+    private lateinit var tabsViewContainer: LinearLayout
+    private lateinit var btnTabsBack: ImageButton
+    private lateinit var tabsHeaderTitle: TextView
+    private lateinit var btnTabsNewTab: Button
+    private lateinit var tabsScroll: ScrollView
+    private lateinit var tabsListCol: LinearLayout
+
+    // Inline 3-dot Overflow Menu
+    private lateinit var menuOverlayContainer: FrameLayout
+    private lateinit var menuCard: LinearLayout
+    private lateinit var menuNewTabIcon: ImageView
+    private lateinit var menuNewTabText: TextView
+    private lateinit var menuZoomIcon: ImageView
+    private lateinit var menuZoomText: TextView
+    private lateinit var menuZoomBadge: TextView
+    private lateinit var menuTranslateRow: LinearLayout
+    private lateinit var menuTranslateIcon: ImageView
+    private lateinit var menuTranslateText: TextView
+    private lateinit var menuDesktopIcon: ImageView
+    private lateinit var menuDesktopText: TextView
+    private lateinit var menuDesktopCheck: ImageView
+    private lateinit var menuReloadRow: LinearLayout
+    private lateinit var menuReloadIcon: ImageView
+    private lateinit var menuReloadText: TextView
+    private lateinit var menuCopyRow: LinearLayout
+    private lateinit var menuCopyIcon: ImageView
+    private lateinit var menuCopyText: TextView
 
     private val debouncedSuggestRunnable = Runnable {
         val query = searchBuffer.fullText().trim()
@@ -156,16 +220,28 @@ class KeyboardBrowserPanel(
         }
     }
 
+    private fun activeTab(): BrowserTab {
+        if (tabs.isEmpty()) {
+            tabs.add(BrowserTab(id = nextTabId++))
+            activeTabIndex = 0
+        }
+        activeTabIndex = activeTabIndex.coerceIn(0, tabs.lastIndex)
+        return tabs[activeTabIndex]
+    }
+
+    fun getTabCount(): Int = tabs.size
+
     fun buildPanel(): LinearLayout {
         panelHeightDp = KeyboardPrefs.getBrowserHeightDp(context)
+        textZoomPct = BrowserStore.getTextZoomPct(context)
 
         rootPanel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(pal.bgSurface)
-            setPadding(dp(10), dp(4), dp(10), dp(8))
+            setPadding(0, dp(4), 0, 0)
         }
 
-        // Smooth top drag handle for height resizing
+        // Smooth top drag handle for height resizing (matches Gemini & NotebookLM geometry)
         val dragStrip = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -181,7 +257,7 @@ class KeyboardBrowserPanel(
                         dragStartRawY = event.rawY
                         dragStartBodyPx = (if (bodyFrame.height > 0) bodyFrame.height else (bodyFrame.layoutParams?.height ?: dp(panelHeightDp)))
                             .coerceIn(minBodyPx, maxBodyPx)
-                        val chromePx = (rootPanel.height - dragStartBodyPx).coerceAtLeast(dp(44))
+                        val chromePx = (rootPanel.height - dragStartBodyPx).coerceAtLeast(dp(28))
                         host.onSetPanelDragSession(true, chromePx + maxBodyPx)
                         true
                     }
@@ -217,6 +293,8 @@ class KeyboardBrowserPanel(
         bodyFrame = FrameLayout(context)
         buildSearchHomeView()
         buildWebViewContainer()
+        buildTabsView()
+        buildOverflowMenuOverlay()
 
         val match = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -224,6 +302,8 @@ class KeyboardBrowserPanel(
         )
         bodyFrame.addView(searchHomeContainer, match)
         bodyFrame.addView(webContainerRoot, match)
+        bodyFrame.addView(tabsViewContainer, match)
+        bodyFrame.addView(menuOverlayContainer, match)
 
         rootPanel.addView(bodyFrame, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -231,21 +311,22 @@ class KeyboardBrowserPanel(
         ))
 
         applySubViewVisibility()
+        refreshState()
         return rootPanel
     }
 
     private fun buildSearchHomeView() {
         searchHomeContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = GboardStyle.rounded(pal.bgCanvas, dp(14), pal.borderSubtle, dp(1))
-            setPadding(dp(8), dp(6), dp(8), dp(8))
+            setBackgroundColor(pal.bgSurface)
         }
 
-        // Header Row: [<-] [Trình duyệt] [Nhớ: Bật/Tắt] [Xoá]
-        val headerRow = LinearLayout(context).apply {
+        // Compact single top row aligned pixel-for-pixel with Gemini & NotebookLM header: [<-] [G Search Input ✕] [Tabs [N]]
+        val topSearchRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(6))
+            minimumHeight = dp(40)
+            setPadding(dp(10), 0, dp(10), dp(4))
         }
 
         btnSearchBack = ImageButton(context).apply {
@@ -257,61 +338,14 @@ class KeyboardBrowserPanel(
                 host.onCloseTopPanel()
             }
         }
-        headerRow.addView(btnSearchBack, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(4) })
+        topSearchRow.addView(btnSearchBack, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(6) })
 
-        val titleTv = TextView(context).apply {
-            text = "Trình duyệt"
-            setTextColor(pal.textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTypeface(typeface, Typeface.BOLD)
-        }
-        headerRow.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-        btnRememberChip = Button(context).apply {
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setTypeface(typeface, Typeface.BOLD)
-            minHeight = 0
-            minimumHeight = 0
-            minWidth = 0
-            minimumWidth = 0
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            setOnClickListener {
-                val next = !BrowserStore.isRememberSessionEnabled(context)
-                BrowserStore.setRememberSessionEnabled(context, next)
-                if (!next) {
-                    BrowserStore.clearSessionState(context)
-                } else {
-                    persistSessionSnapshot()
-                }
-                refreshRememberChipVisual()
-            }
-        }
-        headerRow.addView(btnRememberChip, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            dp(28)
-        ).apply { marginEnd = dp(6) })
-
-        val btnClearAll = ImageButton(context).apply {
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            background = GboardStyle.circleState(Color.TRANSPARENT, pal.bgTilePressed)
-            contentDescription = "Xoá bộ nhớ trình duyệt"
-            tag = "btn_clear_browser_memory"
-            setOnClickListener {
-                BrowserStore.clearAllBrowserMemory(context)
-                remoteSuggestions = emptyList()
-                renderSearchLists()
-                Toast.makeText(context, "Đã xoá lịch sử trình duyệt", Toast.LENGTH_SHORT).show()
-            }
-        }
-        headerRow.addView(btnClearAll, LinearLayout.LayoutParams(dp(32), dp(32)))
-        searchHomeContainer.addView(headerRow)
-
-        // Google-style inline Search Box: [G] [Search Text Input] [×] [Tìm]
+        // Google-style inline Search Box: [G] [Search Text Input] [✕] (Enter on keyboard submits)
         searchBarBox = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(4), dp(6), dp(4))
+            minimumHeight = dp(36)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
             setOnClickListener {
                 host.onSetInputTarget(KeyboardFeaturePanels.InputTarget.INLINE_BROWSER)
             }
@@ -321,18 +355,19 @@ class KeyboardBrowserPanel(
             text = "G"
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTypeface(Typeface.DEFAULT_BOLD)
-            background = GboardStyle.rounded(Color.parseColor("#4285F4"), dp(13))
+            background = GboardStyle.rounded(Color.parseColor("#4285F4"), dp(12))
         }
-        searchBarBox.addView(gBadge, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(8) })
+        searchBarBox.addView(gBadge, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(8) })
 
-        searchScroll = MaxHeightScrollView(context, dp(56))
+        searchScroll = MaxHeightScrollView(context, dp(32))
         searchDisplay = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            includeFontPadding = false
             maxLines = 2
             ellipsize = null
-            setPadding(0, dp(4), dp(4), dp(4))
+            setPadding(0, dp(2), dp(4), dp(2))
         }
         InlineTextBuffer.attachInteractivePromptBehavior(
             scrollView = searchScroll,
@@ -360,9 +395,10 @@ class KeyboardBrowserPanel(
             setTextColor(pal.textSecondary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             visibility = View.GONE
-            setPadding(dp(6), dp(4), dp(6), dp(4))
+            setPadding(dp(6), dp(2), dp(6), dp(2))
             setOnClickListener {
                 searchBuffer.clear()
+                activeTab().searchQueryDraft = ""
                 remoteSuggestions = emptyList()
                 host.onSetInputTarget(KeyboardFeaturePanels.InputTarget.INLINE_BROWSER)
                 renderSearchLists()
@@ -370,31 +406,30 @@ class KeyboardBrowserPanel(
         }
         searchBarBox.addView(btnClearSearch)
 
-        btnGoSearch = Button(context).apply {
-            text = "Tìm"
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setTypeface(typeface, Typeface.BOLD)
-            minHeight = 0
-            minimumHeight = 0
-            minWidth = 0
-            minimumWidth = 0
-            setPadding(dp(12), dp(4), dp(12), dp(4))
-            setOnClickListener { submitSearchOrUrl() }
-        }
-        searchBarBox.addView(btnGoSearch, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            dp(30)
-        ).apply { marginStart = dp(4) })
+        topSearchRow.addView(searchBarBox, LinearLayout.LayoutParams(
+            0,
+            dp(36),
+            1f
+        ).apply { marginEnd = dp(4) })
 
-        searchHomeContainer.addView(searchBarBox, LinearLayout.LayoutParams(
+        btnSearchTabSwitcher = ImageButton(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = GboardStyle.circleState(Color.TRANSPARENT, pal.bgTilePressed)
+            contentDescription = "Xem các thẻ"
+            setOnClickListener { openTabsView() }
+        }
+        topSearchRow.addView(btnSearchTabSwitcher, LinearLayout.LayoutParams(dp(36), dp(36)))
+
+        searchHomeContainer.addView(topSearchRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(6) })
+            dp(40)
+        ))
 
         // History + Live Suggestions Scroll List
         historySuggestScroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            setPadding(dp(8), dp(2), dp(8), dp(4))
         }
         historySuggestCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -410,40 +445,25 @@ class KeyboardBrowserPanel(
     private fun buildWebViewContainer() {
         webContainerRoot = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = GboardStyle.rounded(pal.bgCanvas, dp(14), pal.borderSubtle, dp(1))
+            setBackgroundColor(pal.bgCanvas)
             clipChildren = true
         }
 
-        // Browser Toolbar: [<-] [↻] [domain / URL pill] [Dịch] [Chép] [×]
-        val topBar = LinearLayout(context).apply {
+        // Chrome-style Toolbar aligned with Gemini & NotebookLM header: [Home] [domain / URL pill] [Tabs [N]] [⋮]
+        webTopBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(pal.bgSurface)
-            setPadding(dp(6), dp(4), dp(6), dp(4))
+            setPadding(dp(10), 0, dp(10), dp(4))
         }
 
-        btnWebBack = ImageButton(context).apply {
+        btnWebHome = ImageButton(context).apply {
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = GboardStyle.circleState(Color.TRANSPARENT, pal.bgTilePressed)
-            contentDescription = "Quay lại trang trước"
-            setOnClickListener { navigateBackOrSearchHome() }
+            contentDescription = "Trang tìm kiếm"
+            setOnClickListener { goToSearchHomeFromWebBar() }
         }
-        topBar.addView(btnWebBack, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(2) })
-
-        btnWebReload = ImageButton(context).apply {
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            background = GboardStyle.circleState(Color.TRANSPARENT, pal.bgTilePressed)
-            contentDescription = "Tải lại trang"
-            setOnClickListener {
-                val wv = webView
-                if (wv != null) {
-                    wv.reload()
-                } else if (currentUrl.isNotEmpty()) {
-                    loadUrlInWebView(currentUrl, 0)
-                }
-            }
-        }
-        topBar.addView(btnWebReload, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(4) })
+        webTopBar.addView(btnWebHome, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(6) })
 
         urlPillLabel = TextView(context).apply {
             text = "Tìm kiếm hoặc nhập URL"
@@ -458,45 +478,30 @@ class KeyboardBrowserPanel(
                 openSearchFromWebBar()
             }
         }
-        topBar.addView(urlPillLabel, LinearLayout.LayoutParams(0, dp(32), 1f).apply { marginEnd = dp(4) })
+        webTopBar.addView(urlPillLabel, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
 
-        btnTranslatePage = Button(context).apply {
-            text = "Dịch"
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setTypeface(typeface, Typeface.BOLD)
-            minHeight = 0
-            minimumHeight = 0
-            minWidth = 0
-            minimumWidth = 0
-            setPadding(dp(9), dp(3), dp(9), dp(3))
-            setOnClickListener { toggleTranslateCurrentPage() }
-        }
-        topBar.addView(btnTranslatePage, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            dp(28)
-        ).apply { marginEnd = dp(2) })
-
-        btnCopyUrl = ImageButton(context).apply {
+        btnWebTabSwitcher = ImageButton(context).apply {
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = GboardStyle.circleState(Color.TRANSPARENT, pal.bgTilePressed)
-            contentDescription = "Sao chép liên kết"
-            setOnClickListener { copyCurrentUrl() }
-        }
-        topBar.addView(btnCopyUrl, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(2) })
-
-        btnCloseBrowser = ImageButton(context).apply {
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            background = GboardStyle.circleState(Color.TRANSPARENT, pal.bgTilePressed)
-            contentDescription = "Đóng trình duyệt"
+            contentDescription = "Các thẻ đang mở"
             setOnClickListener {
-                persistSessionSnapshot()
-                host.onCloseTopPanel()
+                closeOverflowMenu()
+                openTabsView()
             }
         }
-        topBar.addView(btnCloseBrowser, LinearLayout.LayoutParams(dp(32), dp(32)))
+        webTopBar.addView(btnWebTabSwitcher, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(2) })
 
-        webContainerRoot.addView(topBar, LinearLayout.LayoutParams(
+        btnWebMenu = ImageButton(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = GboardStyle.circleState(Color.TRANSPARENT, pal.bgTilePressed)
+            contentDescription = "Menu trình duyệt"
+            setOnClickListener {
+                toggleOverflowMenu()
+            }
+        }
+        webTopBar.addView(btnWebMenu, LinearLayout.LayoutParams(dp(34), dp(34)))
+
+        webContainerRoot.addView(webTopBar, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             dp(40)
         ))
@@ -509,6 +514,83 @@ class KeyboardBrowserPanel(
         webContainerRoot.addView(webProgressBar, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             dp(2)
+        ))
+
+        // Chrome-style inline Web Text/Page Size Zoom Bar (hidden until opened via Menu -> Thu phóng)
+        zoomControlBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+
+        btnZoomOut = TextView(context).apply {
+            text = "−"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTypeface(typeface, Typeface.BOLD)
+            contentDescription = "Thu nhỏ cỡ web"
+            setOnClickListener { applyTextZoom(textZoomPct - 10) }
+        }
+        zoomControlBar.addView(btnZoomOut, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(4) })
+
+        zoomSeekBar = SeekBar(context).apply {
+            max = (BrowserStore.MAX_TEXT_ZOOM_PCT - BrowserStore.MIN_TEXT_ZOOM_PCT) / 5
+            progress = ((textZoomPct - BrowserStore.MIN_TEXT_ZOOM_PCT) / 5).coerceIn(0, max)
+            contentDescription = "Thanh kích cỡ trang web"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser && !updatingZoomSeekBar) {
+                        applyTextZoom(BrowserStore.MIN_TEXT_ZOOM_PCT + progress * 5)
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        zoomControlBar.addView(zoomSeekBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        btnZoomIn = TextView(context).apply {
+            text = "+"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTypeface(typeface, Typeface.BOLD)
+            contentDescription = "Phóng to cỡ web"
+            setOnClickListener { applyTextZoom(textZoomPct + 10) }
+        }
+        zoomControlBar.addView(btnZoomIn, LinearLayout.LayoutParams(dp(32), dp(32)).apply {
+            marginStart = dp(4)
+            marginEnd = dp(4)
+        })
+
+        zoomPctLabel = TextView(context).apply {
+            text = "$textZoomPct%"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        zoomControlBar.addView(zoomPctLabel, LinearLayout.LayoutParams(dp(42), dp(30)).apply { marginEnd = dp(2) })
+
+        btnZoomReset = ImageButton(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "Đặt lại cỡ web 100%"
+            setOnClickListener { applyTextZoom(BrowserStore.DEFAULT_TEXT_ZOOM_PCT) }
+        }
+        zoomControlBar.addView(btnZoomReset, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(2) })
+
+        btnZoomClose = TextView(context).apply {
+            text = "✕"
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(typeface, Typeface.BOLD)
+            contentDescription = "Đóng thanh thu phóng"
+            setOnClickListener { setZoomBarVisible(false) }
+        }
+        zoomControlBar.addView(btnZoomClose, LinearLayout.LayoutParams(dp(30), dp(30)))
+
+        webContainerRoot.addView(zoomControlBar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
         ))
 
         webHostFrame = FrameLayout(context)
@@ -531,6 +613,244 @@ class KeyboardBrowserPanel(
         ))
     }
 
+    private fun buildTabsView() {
+        tabsViewContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pal.bgSurface)
+            visibility = View.GONE
+        }
+
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), 0, dp(10), dp(4))
+        }
+
+        btnTabsBack = ImageButton(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = GboardStyle.circleState(Color.TRANSPARENT, pal.bgTilePressed)
+            contentDescription = "Quay lại thẻ"
+            setOnClickListener {
+                switchToSubView(lastNonTabsView)
+                if (lastNonTabsView == SubView.SEARCH_HOME) {
+                    host.onSetInputTarget(KeyboardFeaturePanels.InputTarget.INLINE_BROWSER)
+                }
+            }
+        }
+        headerRow.addView(btnTabsBack, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(6) })
+
+        tabsHeaderTitle = TextView(context).apply {
+            text = "Các thẻ (${tabs.size})"
+            setTextColor(pal.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        headerRow.addView(tabsHeaderTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        btnTabsNewTab = Button(context).apply {
+            text = "+ Thẻ mới"
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(typeface, Typeface.BOLD)
+            minHeight = 0
+            minimumHeight = 0
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            contentDescription = "Tạo thẻ mới"
+            setOnClickListener { createNewTabAndOpenSearch() }
+        }
+        headerRow.addView(btnTabsNewTab, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            dp(30)
+        ))
+        tabsViewContainer.addView(headerRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(40)
+        ))
+
+        tabsScroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            setPadding(dp(8), dp(2), dp(8), dp(4))
+        }
+        tabsListCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        tabsScroll.addView(tabsListCol)
+        tabsViewContainer.addView(tabsScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+    }
+
+    private fun buildOverflowMenuOverlay() {
+        menuOverlayContainer = FrameLayout(context).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.argb(80, 0, 0, 0))
+            setOnClickListener { closeOverflowMenu() }
+        }
+
+        menuCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            elevation = dp(8).toFloat()
+            isClickable = true
+        }
+
+        val menuScroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+        }
+        val menuItemsCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        // 1. Thẻ mới (plus inside square)
+        val rowNewTab = createMenuRow(
+            label = "Thẻ mới",
+            onClick = {
+                closeOverflowMenu()
+                createNewTabAndOpenSearch()
+            }
+        ) { iv, tv ->
+            menuNewTabIcon = iv
+            menuNewTabText = tv
+        }
+        menuItemsCol.addView(rowNewTab)
+
+        // 2. Thu phóng (plus inside magnifying glass + % badge)
+        val rowZoom = createMenuRow(
+            label = "Thu phóng",
+            onClick = {
+                closeOverflowMenu()
+                setZoomBarVisible(!zoomBarVisible)
+            }
+        ) { iv, tv ->
+            menuZoomIcon = iv
+            menuZoomText = tv
+        }
+        menuZoomBadge = TextView(context).apply {
+            text = "$textZoomPct%"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+        }
+        rowZoom.addView(menuZoomBadge)
+        menuItemsCol.addView(rowZoom)
+
+        // 3. Dịch (Google Translate icon)
+        menuTranslateRow = createMenuRow(
+            label = "Dịch",
+            onClick = {
+                closeOverflowMenu()
+                toggleTranslateCurrentPage()
+            }
+        ) { iv, tv ->
+            menuTranslateIcon = iv
+            menuTranslateText = tv
+        }
+        menuItemsCol.addView(menuTranslateRow)
+
+        // 4. Trang cho máy tính (desktop monitor icon)
+        val rowDesktop = createMenuRow(
+            label = "Trang cho máy tính",
+            onClick = {
+                closeOverflowMenu()
+                toggleDesktopSite()
+            }
+        ) { iv, tv ->
+            menuDesktopIcon = iv
+            menuDesktopText = tv
+        }
+        menuDesktopCheck = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            visibility = View.GONE
+        }
+        rowDesktop.addView(menuDesktopCheck, LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+            marginStart = dp(6)
+        })
+        menuItemsCol.addView(rowDesktop)
+
+        // 5. Tải lại trang
+        menuReloadRow = createMenuRow(
+            label = "Tải lại trang",
+            onClick = {
+                closeOverflowMenu()
+                reloadActiveTab()
+            }
+        ) { iv, tv ->
+            menuReloadIcon = iv
+            menuReloadText = tv
+        }.apply {
+            contentDescription = "Tải lại trang"
+        }
+        menuItemsCol.addView(menuReloadRow)
+
+        // 6. Sao chép liên kết
+        menuCopyRow = createMenuRow(
+            label = "Sao chép liên kết",
+            onClick = {
+                closeOverflowMenu()
+                copyCurrentUrl()
+            }
+        ) { iv, tv ->
+            menuCopyIcon = iv
+            menuCopyText = tv
+        }.apply {
+            contentDescription = "Sao chép liên kết"
+        }
+        menuItemsCol.addView(menuCopyRow)
+
+        menuScroll.addView(menuItemsCol, ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        menuCard.addView(menuScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+
+        val cardLp = FrameLayout.LayoutParams(
+            dp(228),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        ).apply {
+            topMargin = dp(40)
+            bottomMargin = dp(4)
+            marginEnd = dp(4)
+        }
+        menuOverlayContainer.addView(menuCard, cardLp)
+    }
+
+    private fun createMenuRow(
+        label: String,
+        onClick: () -> Unit,
+        bindRefs: (ImageView, TextView) -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(35)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener { onClick() }
+        }
+        val iconView = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+        }
+        row.addView(iconView, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) })
+
+        val labelTv = TextView(context).apply {
+            text = label
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        row.addView(labelTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bindRefs(iconView, labelTv)
+        return row
+    }
+
     fun refreshState() {
         panelHeightDp = KeyboardPrefs.getBrowserHeightDp(context)
         if (::rootPanel.isInitialized) {
@@ -545,21 +865,35 @@ class KeyboardBrowserPanel(
             }
         }
         ensureIconsUpdated()
-        refreshRememberChipVisual()
         refreshSearchBarVisual()
         refreshWebBarVisual()
+        refreshZoomBarVisual()
+        refreshTabsViewVisual()
+        refreshMenuVisuals()
     }
 
     fun onPanelOpened() {
         refreshState()
-        val session = BrowserStore.getSessionState(context)
-        if (session.rememberEnabled && session.lastWasWebView && session.lastUrl.isNotEmpty()) {
-            switchToSubView(SubView.WEB_VIEW)
-            if (!webViewCreated || currentUrl.isEmpty()) {
-                loadUrlInWebView(session.lastUrl, session.lastScrollY)
+        if (!sessionRestoredOnStart) {
+            sessionRestoredOnStart = true
+            val session = BrowserStore.getSessionState(context)
+            val tab = activeTab()
+            if (session.rememberEnabled && session.lastWasWebView && session.lastUrl.isNotEmpty() && tab.url.isEmpty()) {
+                switchToSubView(SubView.WEB_VIEW)
+                loadUrlInActiveTab(session.lastUrl, session.lastScrollY)
+                return
+            }
+        }
+        if (currentSubView == SubView.WEB_VIEW) {
+            val tab = activeTab()
+            if (tab.url.isNotEmpty() && tab.webView == null) {
+                loadUrlInActiveTab(tab.url, tab.scrollY)
             } else {
+                syncVisibleTabWebView()
                 refreshWebBarVisual()
             }
+        } else if (currentSubView == SubView.TABS) {
+            renderTabsList()
         } else {
             switchToSubView(SubView.SEARCH_HOME)
             renderSearchLists()
@@ -570,6 +904,7 @@ class KeyboardBrowserPanel(
         mainHandler.removeCallbacks(debouncedSuggestRunnable)
         mainHandler.removeCallbacks(debouncedScrollSaveRunnable)
         BrowserStore.cancelPendingSuggestions()
+        closeOverflowMenu()
         persistSessionSnapshot()
     }
 
@@ -577,15 +912,20 @@ class KeyboardBrowserPanel(
         mainHandler.removeCallbacksAndMessages(null)
         BrowserStore.cancelPendingSuggestions()
         persistSessionSnapshot()
-        webView?.let { wv ->
+        for (tab in tabs) {
+            destroyTabWebView(tab)
+        }
+    }
+
+    private fun destroyTabWebView(tab: BrowserTab) {
+        tab.webView?.let { wv ->
             runCatching {
                 wv.stopLoading()
                 webHostFrame.removeView(wv)
                 wv.destroy()
             }
         }
-        webView = null
-        webViewCreated = false
+        tab.webView = null
     }
 
     fun submitSearchOrUrl() {
@@ -593,14 +933,16 @@ class KeyboardBrowserPanel(
         if (raw.isEmpty()) return
         BrowserStore.recordSearch(context, raw)
         val url = BrowserStore.normalizeInputToUrl(raw)
-        originalBeforeTranslateUrl = ""
+        val tab = activeTab()
+        tab.searchQueryDraft = raw
+        tab.originalBeforeTranslateUrl = ""
         switchToSubView(SubView.WEB_VIEW)
         host.onSetInputTarget(KeyboardFeaturePanels.InputTarget.HOST_APP)
-        loadUrlInWebView(url, 0)
+        loadUrlInActiveTab(url, 0)
     }
 
     fun handleWebEnterKey() {
-        val wv = webView ?: return
+        val wv = activeTab().webView ?: return
         runCatching {
             wv.evaluateJavascript(
                 "(function(){var a=document.activeElement;if(!a)return;if(a.form){a.form.submit();return;}var ev=new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true});a.dispatchEvent(ev);})();",
@@ -614,6 +956,7 @@ class KeyboardBrowserPanel(
         if (::searchDisplay.isInitialized) {
             val focused = target == KeyboardFeaturePanels.InputTarget.INLINE_BROWSER
             val raw = searchBuffer.fullText()
+            activeTab().searchQueryDraft = raw
             if (::btnClearSearch.isInitialized) {
                 btnClearSearch.visibility = if (raw.isNotEmpty()) View.VISIBLE else View.GONE
             }
@@ -645,7 +988,7 @@ class KeyboardBrowserPanel(
     }
 
     private fun pushWebFieldBufferToActiveElement() {
-        val wv = webView ?: return
+        val wv = activeTab().webView ?: return
         val valueJson = JSONObject.quote(webFieldBuffer.fullText())
         runCatching {
             wv.evaluateJavascript(
@@ -656,52 +999,203 @@ class KeyboardBrowserPanel(
     }
 
     private fun switchToSubView(next: SubView) {
+        if (next != SubView.TABS) {
+            lastNonTabsView = next
+        }
         currentSubView = next
+        closeOverflowMenu()
         applySubViewVisibility()
-        if (next == SubView.SEARCH_HOME) {
-            renderSearchLists()
-        } else {
-            refreshWebBarVisual()
+        refreshTabCountBadges()
+        when (next) {
+            SubView.SEARCH_HOME -> renderSearchLists()
+            SubView.WEB_VIEW -> {
+                syncVisibleTabWebView()
+                refreshWebBarVisual()
+            }
+            SubView.TABS -> renderTabsList()
         }
     }
 
     private fun applySubViewVisibility() {
-        if (!::searchHomeContainer.isInitialized || !::webContainerRoot.isInitialized) return
+        if (!::searchHomeContainer.isInitialized || !::webContainerRoot.isInitialized || !::tabsViewContainer.isInitialized) return
         searchHomeContainer.visibility = if (currentSubView == SubView.SEARCH_HOME) View.VISIBLE else View.GONE
         webContainerRoot.visibility = if (currentSubView == SubView.WEB_VIEW) View.VISIBLE else View.GONE
+        tabsViewContainer.visibility = if (currentSubView == SubView.TABS) View.VISIBLE else View.GONE
     }
 
     private fun openSearchFromWebBar() {
-        if (currentUrl.isNotEmpty()) {
-            searchBuffer.setText(currentUrl)
+        closeOverflowMenu()
+        val tab = activeTab()
+        if (tab.url.isNotEmpty()) {
+            searchBuffer.setText(tab.url)
         }
         switchToSubView(SubView.SEARCH_HOME)
         host.onSetInputTarget(KeyboardFeaturePanels.InputTarget.INLINE_BROWSER)
     }
 
-    private fun navigateBackOrSearchHome() {
-        val wv = webView
-        if (wv != null && wv.canGoBack()) {
-            wv.goBack()
+    private fun goToSearchHomeFromWebBar() {
+        closeOverflowMenu()
+        setZoomBarVisible(false)
+        searchBuffer.clear()
+        activeTab().searchQueryDraft = ""
+        switchToSubView(SubView.SEARCH_HOME)
+        host.onSetInputTarget(KeyboardFeaturePanels.InputTarget.INLINE_BROWSER)
+        persistSessionSnapshot()
+    }
+
+    private fun openTabsView() {
+        closeOverflowMenu()
+        switchToSubView(SubView.TABS)
+    }
+
+    private fun createNewTabAndOpenSearch() {
+        activeTab().searchQueryDraft = searchBuffer.fullText()
+        val newTab = BrowserTab(id = nextTabId++)
+        tabs.add(newTab)
+        activeTabIndex = tabs.lastIndex
+        searchBuffer.clear()
+        syncVisibleTabWebView()
+        setZoomBarVisible(false)
+        switchToSubView(SubView.SEARCH_HOME)
+        host.onSetInputTarget(KeyboardFeaturePanels.InputTarget.INLINE_BROWSER)
+        persistSessionSnapshot()
+    }
+
+    private fun selectTab(index: Int) {
+        if (index !in tabs.indices) return
+        activeTab().searchQueryDraft = searchBuffer.fullText()
+        activeTabIndex = index
+        val selected = activeTab()
+        searchBuffer.setText(selected.searchQueryDraft)
+        syncVisibleTabWebView()
+        if (selected.url.isNotEmpty()) {
+            switchToSubView(SubView.WEB_VIEW)
+            if (selected.webView == null) {
+                loadUrlInActiveTab(selected.url, selected.scrollY)
+            }
+            host.onSetInputTarget(KeyboardFeaturePanels.InputTarget.HOST_APP)
         } else {
-            persistSessionSnapshot()
-            host.onCloseTopPanel()
+            switchToSubView(SubView.SEARCH_HOME)
+            host.onSetInputTarget(KeyboardFeaturePanels.InputTarget.INLINE_BROWSER)
+        }
+        persistSessionSnapshot()
+    }
+
+    private fun closeTabAt(index: Int) {
+        if (index !in tabs.indices) return
+        if (tabs.size == 1) {
+            val sole = tabs[0]
+            destroyTabWebView(sole)
+            sole.url = ""
+            sole.title = ""
+            sole.originalBeforeTranslateUrl = ""
+            sole.scrollY = 0
+            sole.pendingRestoreScrollY = 0
+            sole.desktopMode = false
+            sole.searchQueryDraft = ""
+            searchBuffer.clear()
+            BrowserStore.clearSessionState(context)
+            refreshTabCountBadges()
+            switchToSubView(SubView.SEARCH_HOME)
+            host.onSetInputTarget(KeyboardFeaturePanels.InputTarget.INLINE_BROWSER)
+            return
+        }
+
+        val removed = tabs.removeAt(index)
+        destroyTabWebView(removed)
+        if (activeTabIndex >= tabs.size) {
+            activeTabIndex = tabs.lastIndex
+        } else if (index < activeTabIndex) {
+            activeTabIndex = (activeTabIndex - 1).coerceAtLeast(0)
+        }
+        val nowActive = activeTab()
+        searchBuffer.setText(nowActive.searchQueryDraft)
+        syncVisibleTabWebView()
+        lastNonTabsView = if (nowActive.url.isNotEmpty()) SubView.WEB_VIEW else SubView.SEARCH_HOME
+        refreshTabCountBadges()
+        if (currentSubView == SubView.TABS) {
+            renderTabsList()
+        } else {
+            switchToSubView(lastNonTabsView)
+        }
+        persistSessionSnapshot()
+    }
+
+    private fun toggleOverflowMenu() {
+        if (menuVisible) {
+            closeOverflowMenu()
+        } else {
+            refreshMenuVisuals()
+            menuVisible = true
+            menuOverlayContainer.visibility = View.VISIBLE
         }
     }
 
+    private fun closeOverflowMenu() {
+        menuVisible = false
+        if (::menuOverlayContainer.isInitialized) {
+            menuOverlayContainer.visibility = View.GONE
+        }
+    }
+
+    private fun setZoomBarVisible(visible: Boolean) {
+        zoomBarVisible = visible
+        if (::zoomControlBar.isInitialized) {
+            zoomControlBar.visibility = if (visible) View.VISIBLE else View.GONE
+            if (visible) {
+                refreshZoomBarVisual()
+            }
+        }
+    }
+
+    private fun applyTextZoom(rawPct: Int) {
+        textZoomPct = BrowserStore.setTextZoomPct(context, rawPct)
+        for (tab in tabs) {
+            tab.webView?.settings?.textZoom = textZoomPct
+        }
+        refreshZoomBarVisual()
+        refreshMenuVisuals()
+    }
+
     private fun toggleTranslateCurrentPage() {
-        if (currentUrl.isEmpty()) return
-        if (BrowserStore.isGoogleTranslateUrl(currentUrl)) {
-            val orig = originalBeforeTranslateUrl.ifEmpty { return }
-            loadUrlInWebView(orig, 0)
+        val tab = activeTab()
+        if (tab.url.isEmpty()) return
+        if (BrowserStore.isGoogleTranslateUrl(tab.url)) {
+            val orig = tab.originalBeforeTranslateUrl.ifEmpty { return }
+            loadUrlInActiveTab(orig, 0)
         } else {
-            originalBeforeTranslateUrl = currentUrl
-            loadUrlInWebView(BrowserStore.toGoogleTranslateUrl(currentUrl), 0)
+            tab.originalBeforeTranslateUrl = tab.url
+            loadUrlInActiveTab(BrowserStore.toGoogleTranslateUrl(tab.url), 0)
+        }
+    }
+
+    private fun toggleDesktopSite() {
+        val tab = activeTab()
+        tab.desktopMode = !tab.desktopMode
+        tab.webView?.let { wv ->
+            applyDesktopModeToWebSettings(wv, tab.desktopMode)
+            if (tab.url.isNotEmpty()) {
+                runCatching { wv.reload() }
+            }
+        }
+        refreshMenuVisuals()
+        Toast.makeText(
+            context,
+            if (tab.desktopMode) "Đã bật trang cho máy tính" else "Đã tắt trang cho máy tính",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun applyDesktopModeToWebSettings(wv: WebView, desktopMode: Boolean) {
+        runCatching {
+            wv.settings.userAgentString = if (desktopMode) DESKTOP_USER_AGENT else null
+            wv.settings.useWideViewPort = true
+            wv.settings.loadWithOverviewMode = true
         }
     }
 
     private fun copyCurrentUrl() {
-        val textToCopy = currentUrl.ifEmpty { searchBuffer.fullText().trim() }
+        val textToCopy = activeTab().url.ifEmpty { searchBuffer.fullText().trim() }
         if (textToCopy.isEmpty()) return
         runCatching {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -711,21 +1205,23 @@ class KeyboardBrowserPanel(
         }
     }
 
-    private fun loadUrlInWebView(url: String, restoreScrollY: Int) {
-        currentUrl = url
-        currentPageTitle = BrowserStore.displayHost(url)
-        pendingRestoreScrollY = restoreScrollY.coerceAtLeast(0)
+    private fun loadUrlInActiveTab(url: String, restoreScrollY: Int) {
+        val tab = activeTab()
+        tab.url = url
+        tab.title = BrowserStore.displayHost(url)
+        tab.pendingRestoreScrollY = restoreScrollY.coerceAtLeast(0)
         refreshWebBarVisual()
 
         BrowserStore.saveSessionState(
             context = context,
             url = url,
-            title = currentPageTitle,
+            title = tab.title,
             scrollY = restoreScrollY,
             isWebViewActive = true
         )
 
-        val wv = ensureWebView()
+        val wv = ensureWebViewForTab(tab)
+        syncVisibleTabWebView()
         if (wv != null) {
             webFallbackLabel.visibility = View.GONE
             runCatching { wv.loadUrl(url) }
@@ -735,9 +1231,23 @@ class KeyboardBrowserPanel(
         }
     }
 
+    private fun syncVisibleTabWebView() {
+        val active = activeTab()
+        var hasActiveView = false
+        for (tab in tabs) {
+            val wv = tab.webView ?: continue
+            val show = tab.id == active.id
+            wv.visibility = if (show) View.VISIBLE else View.GONE
+            if (show) hasActiveView = true
+        }
+        if (::webFallbackLabel.isInitialized && hasActiveView) {
+            webFallbackLabel.visibility = View.GONE
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
-    private fun ensureWebView(): WebView? {
-        webView?.let { return it }
+    private fun ensureWebViewForTab(tab: BrowserTab): WebView? {
+        tab.webView?.let { return it }
         val created = runCatching {
             WebView(context).apply {
                 setBackgroundColor(pal.bgCanvas)
@@ -755,12 +1265,16 @@ class KeyboardBrowserPanel(
                     setSupportZoom(true)
                     builtInZoomControls = true
                     displayZoomControls = false
+                    textZoom = textZoomPct
                     loadsImagesAutomatically = true
                     setSupportMultipleWindows(false)
                     javaScriptCanOpenWindowsAutomatically = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         safeBrowsingEnabled = false
+                    }
+                    if (tab.desktopMode) {
+                        userAgentString = DESKTOP_USER_AGENT
                     }
                 }
 
@@ -787,32 +1301,45 @@ class KeyboardBrowserPanel(
                     override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                         super.onPageStarted(view, url, favicon)
                         if (!url.isNullOrEmpty()) {
-                            currentUrl = url
-                            refreshWebBarVisual()
+                            tab.url = url
+                            if (tab.id == activeTab().id) {
+                                refreshWebBarVisual()
+                            }
                         }
-                        webProgressBar.visibility = View.VISIBLE
-                        webProgressBar.progress = 15
+                        if (tab.id == activeTab().id) {
+                            webProgressBar.visibility = View.VISIBLE
+                            webProgressBar.progress = 15
+                        }
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        webProgressBar.visibility = View.GONE
-                        val resolvedUrl = url ?: currentUrl
-                        currentUrl = resolvedUrl
-                        currentPageTitle = view?.title?.takeIf { it.isNotBlank() } ?: BrowserStore.displayHost(resolvedUrl)
-                        refreshWebBarVisual()
-                        BrowserStore.recordVisitedPage(context, resolvedUrl, currentPageTitle)
-                        BrowserStore.saveSessionState(
-                            context = context,
-                            url = resolvedUrl,
-                            title = currentPageTitle,
-                            scrollY = pendingRestoreScrollY.takeIf { it > 0 } ?: (view?.scrollY ?: 0),
-                            isWebViewActive = true
-                        )
-                        if (pendingRestoreScrollY > 0 && view != null) {
-                            val restoreY = pendingRestoreScrollY
-                            pendingRestoreScrollY = 0
+                        if (tab.id == activeTab().id) {
+                            webProgressBar.visibility = View.GONE
+                        }
+                        val resolvedUrl = url ?: tab.url
+                        tab.url = resolvedUrl
+                        tab.title = view?.title?.takeIf { it.isNotBlank() } ?: BrowserStore.displayHost(resolvedUrl)
+                        if (tab.id == activeTab().id) {
+                            refreshWebBarVisual()
+                        }
+                        BrowserStore.recordVisitedPage(context, resolvedUrl, tab.title)
+                        if (tab.id == activeTab().id) {
+                            BrowserStore.saveSessionState(
+                                context = context,
+                                url = resolvedUrl,
+                                title = tab.title,
+                                scrollY = tab.pendingRestoreScrollY.takeIf { it > 0 } ?: (view?.scrollY ?: 0),
+                                isWebViewActive = currentSubView == SubView.WEB_VIEW
+                            )
+                        }
+                        if (tab.pendingRestoreScrollY > 0 && view != null) {
+                            val restoreY = tab.pendingRestoreScrollY
+                            tab.pendingRestoreScrollY = 0
                             view.postDelayed({ view.scrollTo(0, restoreY) }, 80L)
+                        }
+                        if (tab.desktopMode) {
+                            injectDesktopViewportJs(view)
                         }
                         injectFastInputBridgeJs(view)
                     }
@@ -820,6 +1347,7 @@ class KeyboardBrowserPanel(
 
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                        if (tab.id != activeTab().id) return
                         webProgressBar.progress = newProgress.coerceIn(0, 100)
                         if (newProgress >= 100) {
                             webProgressBar.visibility = View.GONE
@@ -830,8 +1358,10 @@ class KeyboardBrowserPanel(
 
                     override fun onReceivedTitle(view: WebView?, title: String?) {
                         if (!title.isNullOrBlank()) {
-                            currentPageTitle = title
-                            refreshWebBarVisual()
+                            tab.title = title
+                            if (tab.id == activeTab().id) {
+                                refreshWebBarVisual()
+                            }
                         }
                     }
 
@@ -866,23 +1396,32 @@ class KeyboardBrowserPanel(
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     setOnScrollChangeListener { _, _, scrollY, _, _ ->
-                        currentScrollY = scrollY
-                        mainHandler.removeCallbacks(debouncedScrollSaveRunnable)
-                        mainHandler.postDelayed(debouncedScrollSaveRunnable, 240L)
+                        tab.scrollY = scrollY
+                        if (tab.id == activeTab().id) {
+                            mainHandler.removeCallbacks(debouncedScrollSaveRunnable)
+                            mainHandler.postDelayed(debouncedScrollSaveRunnable, 240L)
+                        }
                     }
                 }
             }
         }.getOrNull()
 
         if (created != null) {
-            webView = created
-            webViewCreated = true
+            tab.webView = created
             webHostFrame.addView(created, 0, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             ))
         }
         return created
+    }
+
+    private fun injectDesktopViewportJs(view: WebView?) {
+        if (view == null) return
+        val js = "(function(){var m=document.querySelector('meta[name=\"viewport\"]');" +
+            "if(m){m.setAttribute('content','width=1200');}" +
+            "else if(document.head){var n=document.createElement('meta');n.name='viewport';n.content='width=1200';document.head.appendChild(n);}})();"
+        runCatching { view.evaluateJavascript(js, null) }
     }
 
     private fun injectFastInputBridgeJs(view: WebView?) {
@@ -896,15 +1435,16 @@ class KeyboardBrowserPanel(
     }
 
     private fun persistSessionSnapshot() {
-        val wvScroll = webView?.scrollY ?: currentScrollY
-        currentScrollY = wvScroll
-        if (currentUrl.isNotEmpty() || currentSubView == SubView.WEB_VIEW) {
+        val tab = activeTab()
+        val wvScroll = tab.webView?.scrollY ?: tab.scrollY
+        tab.scrollY = wvScroll
+        if (tab.url.isNotEmpty() || currentSubView == SubView.WEB_VIEW) {
             BrowserStore.saveSessionState(
                 context = context,
-                url = currentUrl,
-                title = currentPageTitle,
+                url = tab.url,
+                title = tab.title,
                 scrollY = wvScroll,
-                isWebViewActive = currentSubView == SubView.WEB_VIEW && currentUrl.isNotEmpty()
+                isWebViewActive = currentSubView == SubView.WEB_VIEW && tab.url.isNotEmpty()
             )
         }
     }
@@ -961,6 +1501,78 @@ class KeyboardBrowserPanel(
                 gravity = Gravity.CENTER
                 setPadding(dp(12), dp(22), dp(12), dp(18))
             })
+        }
+    }
+
+    private fun renderTabsList() {
+        if (!::tabsListCol.isInitialized) return
+        if (::tabsHeaderTitle.isInitialized) {
+            tabsHeaderTitle.text = "Các thẻ (${tabs.size})"
+        }
+        tabsListCol.removeAllViews()
+
+        for ((index, tab) in tabs.withIndex()) {
+            val isActive = index == activeTabIndex
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(8), dp(6), dp(8))
+                background = GboardStyle.stateRounded(
+                    normalColor = if (isActive) pal.bgTile else pal.bgSurface,
+                    pressedColor = pal.bgTilePressed,
+                    radiusPx = dp(12),
+                    strokeColor = if (isActive) pal.accentSoft else pal.borderSubtle,
+                    strokePx = if (isActive) dp(2) else dp(1)
+                )
+                setOnClickListener { selectTab(index) }
+            }
+
+            val iconType = if (tab.desktopMode) GboardIcons.Type.DESKTOP_SITE else GboardIcons.Type.BROWSER
+            val iconColor = if (isActive) pal.accentSoft else pal.textSecondary
+            card.addView(ImageView(context).apply {
+                setImageDrawable(GboardIcons.drawable(iconType, iconColor, dp(18)))
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+            }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(10) })
+
+            val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            val titleText = tab.title.ifEmpty {
+                if (tab.url.isNotEmpty()) BrowserStore.displayHost(tab.url) else "Thẻ mới"
+            }
+            col.addView(TextView(context).apply {
+                text = titleText
+                setTextColor(pal.textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setTypeface(typeface, if (isActive) Typeface.BOLD else Typeface.NORMAL)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            val subText = buildString {
+                append(if (tab.url.isNotEmpty()) BrowserStore.displayHost(tab.url) else "Trang tìm kiếm")
+                if (tab.desktopMode) append(" · Máy tính")
+            }
+            col.addView(TextView(context).apply {
+                text = subText
+                setTextColor(pal.textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            card.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            card.addView(TextView(context).apply {
+                text = "✕"
+                gravity = Gravity.CENTER
+                setTextColor(pal.textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                contentDescription = "Đóng thẻ ${index + 1}"
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                setOnClickListener { closeTabAt(index) }
+            })
+
+            tabsListCol.addView(card, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) })
         }
     }
 
@@ -1022,10 +1634,10 @@ class KeyboardBrowserPanel(
             background = GboardStyle.stateRounded(Color.TRANSPARENT, pal.bgTilePressed, dp(10))
             setPadding(dp(8), dp(6), dp(4), dp(6))
             setOnClickListener {
-                originalBeforeTranslateUrl = ""
+                activeTab().originalBeforeTranslateUrl = ""
                 switchToSubView(SubView.WEB_VIEW)
                 host.onSetInputTarget(KeyboardFeaturePanels.InputTarget.HOST_APP)
-                loadUrlInWebView(page.url, 0)
+                loadUrlInActiveTab(page.url, 0)
             }
         }
         val icon = ImageView(context).apply {
@@ -1065,19 +1677,9 @@ class KeyboardBrowserPanel(
         return row
     }
 
-    private fun refreshRememberChipVisual() {
-        if (!::btnRememberChip.isInitialized) return
-        val enabled = BrowserStore.isRememberSessionEnabled(context)
-        btnRememberChip.text = if (enabled) "Nhớ: Bật" else "Nhớ: Tắt"
-        btnRememberChip.setTextColor(if (enabled) pal.fgPill else pal.textSecondary)
-        btnRememberChip.background = if (enabled) {
-            GboardStyle.stateRounded(pal.bgPill, pal.bgPillPressed, dp(14))
-        } else {
-            GboardStyle.stateRounded(pal.bgTile, pal.bgTilePressed, dp(14), pal.borderSubtle, dp(1))
-        }
-    }
-
     private fun refreshSearchBarVisual() {
+        if (!::searchHomeContainer.isInitialized) return
+        searchHomeContainer.setBackgroundColor(pal.bgSurface)
         if (!::searchBarBox.isInitialized) return
         val focused = inlineTarget == KeyboardFeaturePanels.InputTarget.INLINE_BROWSER
         searchBarBox.background = GboardStyle.rounded(
@@ -1086,33 +1688,25 @@ class KeyboardBrowserPanel(
             strokeColor = if (focused) pal.accentSoft else pal.borderSubtle,
             strokePx = dp(1)
         )
-        if (::btnGoSearch.isInitialized) {
-            btnGoSearch.setTextColor(pal.fgPill)
-            btnGoSearch.background = GboardStyle.stateRounded(pal.bgPill, pal.bgPillPressed, dp(15))
-        }
     }
 
     private fun refreshWebBarVisual() {
         if (!::urlPillLabel.isInitialized) return
-        val hostLabel = BrowserStore.displayHost(currentUrl)
-        urlPillLabel.text = if (currentPageTitle.isNotEmpty() && currentPageTitle != hostLabel) {
-            "$hostLabel · $currentPageTitle"
+        if (::webContainerRoot.isInitialized) {
+            webContainerRoot.setBackgroundColor(pal.bgCanvas)
+        }
+        if (::webTopBar.isInitialized) {
+            webTopBar.setBackgroundColor(pal.bgSurface)
+        }
+        val tab = activeTab()
+        val hostLabel = if (tab.url.isNotEmpty()) BrowserStore.displayHost(tab.url) else ""
+        urlPillLabel.text = if (tab.title.isNotEmpty() && tab.title != hostLabel) {
+            "$hostLabel · ${tab.title}"
         } else {
             hostLabel.ifEmpty { "Tìm kiếm hoặc nhập URL" }
         }
         urlPillLabel.setTextColor(pal.textPrimary)
         urlPillLabel.background = GboardStyle.rounded(pal.bgTile, dp(16), pal.borderSubtle, dp(1))
-
-        if (::btnTranslatePage.isInitialized) {
-            val isTranslated = currentUrl.isNotEmpty() && BrowserStore.isGoogleTranslateUrl(currentUrl)
-            btnTranslatePage.text = if (isTranslated) "Gốc" else "Dịch"
-            btnTranslatePage.setTextColor(if (isTranslated) pal.fgPill else pal.textPrimary)
-            btnTranslatePage.background = if (isTranslated) {
-                GboardStyle.stateRounded(pal.bgPill, pal.bgPillPressed, dp(14))
-            } else {
-                GboardStyle.stateRounded(pal.bgTile, pal.bgTilePressed, dp(14), pal.borderSubtle, dp(1))
-            }
-        }
 
         if (::webProgressBar.isInitialized) {
             val bg = ColorDrawable(Color.TRANSPARENT)
@@ -1124,23 +1718,183 @@ class KeyboardBrowserPanel(
         }
     }
 
+    private fun refreshZoomBarVisual() {
+        if (!::zoomControlBar.isInitialized) return
+        zoomControlBar.setBackgroundColor(pal.bgSurface)
+        btnZoomOut.setTextColor(pal.textPrimary)
+        btnZoomOut.background = GboardStyle.stateRounded(pal.bgTile, pal.bgTilePressed, dp(10), pal.borderSubtle, dp(1))
+        btnZoomIn.setTextColor(pal.textPrimary)
+        btnZoomIn.background = GboardStyle.stateRounded(pal.bgTile, pal.bgTilePressed, dp(10), pal.borderSubtle, dp(1))
+        zoomPctLabel.setTextColor(pal.textPrimary)
+        zoomPctLabel.text = "$textZoomPct%"
+        btnZoomReset.background = GboardStyle.circleState(Color.TRANSPARENT, pal.bgTilePressed)
+        btnZoomClose.setTextColor(pal.textSecondary)
+        btnZoomClose.background = GboardStyle.circleState(Color.TRANSPARENT, pal.bgTilePressed)
+
+        updatingZoomSeekBar = true
+        val targetProgress = ((textZoomPct - BrowserStore.MIN_TEXT_ZOOM_PCT) / 5).coerceIn(0, zoomSeekBar.max)
+        if (zoomSeekBar.progress != targetProgress) {
+            zoomSeekBar.progress = targetProgress
+        }
+        updatingZoomSeekBar = false
+    }
+
+    private fun refreshTabsViewVisual() {
+        if (!::tabsViewContainer.isInitialized) return
+        tabsViewContainer.setBackgroundColor(pal.bgSurface)
+        tabsHeaderTitle.setTextColor(pal.textPrimary)
+        tabsHeaderTitle.text = "Các thẻ (${tabs.size})"
+        btnTabsNewTab.setTextColor(pal.fgPill)
+        btnTabsNewTab.background = GboardStyle.stateRounded(pal.bgPill, pal.bgPillPressed, dp(14))
+        if (currentSubView == SubView.TABS) {
+            renderTabsList()
+        }
+    }
+
+    private fun refreshMenuVisuals() {
+        if (!::menuCard.isInitialized) return
+        menuCard.background = GboardStyle.rounded(pal.bgSurface, dp(14), pal.borderSubtle, dp(1))
+
+        val tab = activeTab()
+        val isTranslated = tab.url.isNotEmpty() && BrowserStore.isGoogleTranslateUrl(tab.url)
+        val hasUrl = tab.url.isNotEmpty()
+
+        val rowBg = GboardStyle.stateRounded(Color.TRANSPARENT, pal.bgTilePressed, dp(10))
+        (menuNewTabText.parent as? View)?.background = rowBg
+        (menuZoomText.parent as? View)?.background = GboardStyle.stateRounded(
+            if (zoomBarVisible) pal.bgTile else Color.TRANSPARENT,
+            pal.bgTilePressed,
+            dp(10)
+        )
+        menuTranslateRow.background = GboardStyle.stateRounded(
+            if (isTranslated) pal.bgTile else Color.TRANSPARENT,
+            pal.bgTilePressed,
+            dp(10)
+        )
+        (menuDesktopText.parent as? View)?.background = GboardStyle.stateRounded(
+            if (tab.desktopMode) pal.bgTile else Color.TRANSPARENT,
+            pal.bgTilePressed,
+            dp(10)
+        )
+        menuReloadRow.background = rowBg
+        menuCopyRow.background = rowBg
+
+        menuNewTabText.setTextColor(pal.textPrimary)
+        menuZoomText.setTextColor(pal.textPrimary)
+        menuZoomBadge.text = "$textZoomPct%"
+        menuZoomBadge.setTextColor(pal.accentSoft)
+        menuZoomBadge.background = GboardStyle.rounded(pal.bgTile, dp(8))
+
+        menuTranslateText.text = if (isTranslated) "Trang gốc" else "Dịch"
+        menuTranslateText.setTextColor(
+            when {
+                isTranslated -> pal.accentSoft
+                hasUrl -> pal.textPrimary
+                else -> pal.textSecondary
+            }
+        )
+        menuTranslateRow.isEnabled = hasUrl
+        menuTranslateRow.alpha = if (hasUrl) 1f else 0.5f
+
+        menuDesktopText.setTextColor(if (tab.desktopMode) pal.accentSoft else pal.textPrimary)
+        menuDesktopCheck.visibility = if (tab.desktopMode) View.VISIBLE else View.GONE
+
+        menuReloadText.setTextColor(if (hasUrl) pal.textPrimary else pal.textSecondary)
+        menuReloadRow.isEnabled = hasUrl
+        menuReloadRow.alpha = if (hasUrl) 1f else 0.5f
+
+        menuCopyText.setTextColor(if (hasUrl) pal.textPrimary else pal.textSecondary)
+        menuCopyRow.isEnabled = hasUrl
+        menuCopyRow.alpha = if (hasUrl) 1f else 0.5f
+
+        ensureMenuIcons()
+    }
+
+    private fun reloadActiveTab() {
+        val tab = activeTab()
+        val wv = tab.webView
+        if (wv != null) {
+            runCatching { wv.reload() }
+        } else if (tab.url.isNotEmpty()) {
+            loadUrlInActiveTab(tab.url, 0)
+        }
+    }
+
+    private fun refreshTabCountBadges() {
+        val count = tabs.size.coerceAtLeast(1)
+        if (cachedIconColor != pal.textPrimary || cachedTabCountIcon == null || cachedTabCountValue != count) {
+            cachedTabCountValue = count
+            cachedTabCountIcon = GboardIcons.tabCountDrawable(count, pal.textPrimary, dp(20))
+        }
+        if (::btnWebTabSwitcher.isInitialized) {
+            btnWebTabSwitcher.setImageDrawable(cachedTabCountIcon)
+        }
+        if (::btnSearchTabSwitcher.isInitialized) {
+            btnSearchTabSwitcher.setImageDrawable(cachedTabCountIcon)
+        }
+        if (::tabsHeaderTitle.isInitialized) {
+            tabsHeaderTitle.text = "Các thẻ ($count)"
+        }
+    }
+
+    private fun ensureMenuIcons() {
+        val iconSize = dp(18)
+        val tab = activeTab()
+        val isTranslated = tab.url.isNotEmpty() && BrowserStore.isGoogleTranslateUrl(tab.url)
+        if (::menuNewTabIcon.isInitialized) {
+            menuNewTabIcon.setImageDrawable(cachedNewTabIcon ?: GboardIcons.drawable(GboardIcons.Type.NEW_TAB, pal.textPrimary, iconSize))
+        }
+        if (::menuZoomIcon.isInitialized) {
+            menuZoomIcon.setImageDrawable(cachedZoomIcon ?: GboardIcons.drawable(GboardIcons.Type.ZOOM_IN_MAGNIFIER, pal.textPrimary, iconSize))
+        }
+        if (::menuTranslateIcon.isInitialized) {
+            val tColor = if (isTranslated) pal.accentSoft else pal.textPrimary
+            menuTranslateIcon.setImageDrawable(
+                if (isTranslated) GboardIcons.drawable(GboardIcons.Type.TRANSLATE, tColor, iconSize)
+                else (cachedTranslateIcon ?: GboardIcons.drawable(GboardIcons.Type.TRANSLATE, tColor, iconSize))
+            )
+        }
+        if (::menuDesktopIcon.isInitialized) {
+            val dColor = if (tab.desktopMode) pal.accentSoft else pal.textPrimary
+            menuDesktopIcon.setImageDrawable(
+                if (tab.desktopMode) GboardIcons.drawable(GboardIcons.Type.DESKTOP_SITE, dColor, iconSize)
+                else (cachedDesktopIcon ?: GboardIcons.drawable(GboardIcons.Type.DESKTOP_SITE, dColor, iconSize))
+            )
+        }
+        if (::menuDesktopCheck.isInitialized) {
+            menuDesktopCheck.setImageDrawable(cachedCheckIcon ?: GboardIcons.drawable(GboardIcons.Type.CHECK, pal.accentSoft, dp(16)))
+        }
+        if (::menuReloadIcon.isInitialized) {
+            menuReloadIcon.setImageDrawable(cachedRefreshIcon ?: GboardIcons.drawable(GboardIcons.Type.REGENERATE, pal.textPrimary, iconSize))
+        }
+        if (::menuCopyIcon.isInitialized) {
+            menuCopyIcon.setImageDrawable(cachedCopyIcon ?: GboardIcons.drawable(GboardIcons.Type.COPY, pal.textPrimary, iconSize))
+        }
+    }
+
     private fun ensureIconsUpdated() {
         if (cachedIconColor != pal.textPrimary || cachedBackChevronIcon == null) {
             cachedIconColor = pal.textPrimary
-            cachedBackChevronIcon = GboardIcons.drawable(GboardIcons.Type.CHEVRON_LEFT, pal.textPrimary, dp(18))
-            cachedRefreshIcon = GboardIcons.drawable(GboardIcons.Type.REGENERATE, pal.textPrimary, dp(16))
-            cachedCopyIcon = GboardIcons.drawable(GboardIcons.Type.COPY, pal.textPrimary, dp(16))
-            cachedCloseIcon = GboardIcons.drawable(GboardIcons.Type.CLOSE, pal.textPrimary, dp(15))
-            cachedTrashIcon = GboardIcons.drawable(GboardIcons.Type.TRASH, pal.textSecondary, dp(16))
+            cachedBackChevronIcon = GboardIcons.drawable(GboardIcons.Type.CHEVRON_LEFT, pal.textPrimary, dp(20))
+            cachedHomeIcon = GboardIcons.drawable(GboardIcons.Type.HOME, pal.textPrimary, dp(19))
+            cachedRefreshIcon = GboardIcons.drawable(GboardIcons.Type.REGENERATE, pal.textPrimary, dp(17))
+            cachedCopyIcon = GboardIcons.drawable(GboardIcons.Type.COPY, pal.textPrimary, dp(17))
+            cachedMoreVertIcon = GboardIcons.drawable(GboardIcons.Type.MORE_VERT, pal.textPrimary, dp(19))
+            cachedNewTabIcon = GboardIcons.drawable(GboardIcons.Type.NEW_TAB, pal.textPrimary, dp(18))
+            cachedZoomIcon = GboardIcons.drawable(GboardIcons.Type.ZOOM_IN_MAGNIFIER, pal.textPrimary, dp(18))
+            cachedTranslateIcon = GboardIcons.drawable(GboardIcons.Type.TRANSLATE, pal.textPrimary, dp(18))
+            cachedDesktopIcon = GboardIcons.drawable(GboardIcons.Type.DESKTOP_SITE, pal.textPrimary, dp(18))
+            cachedResetIcon = GboardIcons.drawable(GboardIcons.Type.RESET, pal.textSecondary, dp(15))
+            cachedCheckIcon = GboardIcons.drawable(GboardIcons.Type.CHECK, pal.accentSoft, dp(16))
             cachedBrowserIcon = GboardIcons.drawable(GboardIcons.Type.BROWSER, pal.accentSoft, dp(16))
+            cachedTabCountValue = -1
         }
         if (::btnSearchBack.isInitialized) btnSearchBack.setImageDrawable(cachedBackChevronIcon)
-        if (::btnWebBack.isInitialized) btnWebBack.setImageDrawable(cachedBackChevronIcon)
-        if (::btnWebReload.isInitialized) btnWebReload.setImageDrawable(cachedRefreshIcon)
-        if (::btnCopyUrl.isInitialized) btnCopyUrl.setImageDrawable(cachedCopyIcon)
-        if (::btnCloseBrowser.isInitialized) btnCloseBrowser.setImageDrawable(cachedCloseIcon)
-        if (::searchHomeContainer.isInitialized) {
-            searchHomeContainer.findViewWithTag<ImageButton>("btn_clear_browser_memory")?.setImageDrawable(cachedTrashIcon)
-        }
+        if (::btnTabsBack.isInitialized) btnTabsBack.setImageDrawable(cachedBackChevronIcon)
+        if (::btnWebHome.isInitialized) btnWebHome.setImageDrawable(cachedHomeIcon)
+        if (::btnWebMenu.isInitialized) btnWebMenu.setImageDrawable(cachedMoreVertIcon)
+        if (::btnZoomReset.isInitialized) btnZoomReset.setImageDrawable(cachedResetIcon)
+        refreshTabCountBadges()
+        ensureMenuIcons()
     }
 }

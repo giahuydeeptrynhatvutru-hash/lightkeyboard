@@ -14,6 +14,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
@@ -209,7 +210,7 @@ class LightKeyboardEngine(
     private var cachedBgBitmap: Bitmap? = null
     private var cachedBgScrimDrawable: Drawable? = null
     private var cachedFloatingBgDrawable: Drawable? = null
-    private var lastFloatingState: Boolean? = null
+    private var lastRootBgKey: String? = null
     private var lastAppliedKeyHeightDp: Int = -1
     private var lastToolbarSignature: String = ""
     private var lastToolbarIndicatorKey: String = ""
@@ -852,6 +853,8 @@ class LightKeyboardEngine(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTypeface(keyTypeface, Typeface.BOLD)
             background = GboardStyle.stateRounded(palette.bgPill, palette.bgPillPressed, dp(12))
+            stateListAnimator = null
+            elevation = 0f
             minHeight = dp(32)
             minimumHeight = dp(32)
             minWidth = 0
@@ -960,7 +963,7 @@ class LightKeyboardEngine(
         popupTypeface = Typeface.create(keyTypeface, Typeface.BOLD)
 
         cachedFloatingBgDrawable = null
-        lastFloatingState = null
+        lastRootBgKey = null
         lastAppliedKeyHeightDp = -1
         lastToolbarSignature = ""
         lastToolbarIndicatorKey = ""
@@ -1283,12 +1286,6 @@ class LightKeyboardEngine(
         val rightPin = KeyboardPrefs.getRightQuickPinItem(context)
         lastToolbarSignature = "${pinned.joinToString(",")}|$rightPin|$themeSignature"
         if (pinned.isEmpty()) {
-            toolbarSlotsRow.addView(TextView(context).apply {
-                text = "Kéo chức năng từ mục 4 ô vuông vào đây"
-                setTextColor(palette.textSecondary)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                gravity = Gravity.CENTER
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             return
         }
 
@@ -2002,19 +1999,18 @@ class LightKeyboardEngine(
         fgColor: Int,
         textSizeSp: Float,
         onClick: () -> Unit
-    ): Button {
+    ): TextView {
         val pillRadius = dp(keyCornerRadiusDp.coerceAtLeast(18))
-        return Button(context).apply {
+        return TextView(context).apply {
             text = label
-            isAllCaps = false
             setTextColor(fgColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
             setTypeface(keyTypeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
             background = GboardStyle.stateRounded(bgColor, pressedColor, pillRadius)
-            minHeight = 0
-            minimumHeight = 0
-            minWidth = 0
-            minimumWidth = 0
+            stateListAnimator = null
+            elevation = 0f
+            translationZ = 0f
             setPadding(0, 0, 0, 0)
             contentDescription = label
             keySpecs[this] = KeySpec.Tap(isModifier = true, popupLabelProvider = null, onTap = onClick)
@@ -2033,6 +2029,8 @@ class LightKeyboardEngine(
             setImageDrawable(GboardIcons.drawable(iconType, fgColor, dp(20)))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = GboardStyle.stateRounded(bgColor, pressedColor, dp(keyCornerRadiusDp))
+            stateListAnimator = null
+            elevation = 0f
             contentDescription = desc
             keySpecs[this] = KeySpec.Tap(
                 isModifier = iconType == GboardIcons.Type.SHIFT,
@@ -2048,6 +2046,8 @@ class LightKeyboardEngine(
             setImageDrawable(GboardIcons.drawable(GboardIcons.Type.ENTER, palette.fgPill, dp(20)))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = GboardStyle.stateRounded(palette.bgEnterPill, palette.bgEnterPressed, pillRadius)
+            stateListAnimator = null
+            elevation = 0f
             contentDescription = "Enter"
             keySpecs[this] = KeySpec.Tap(isModifier = false, popupLabelProvider = null) {
                 performEnterKey()
@@ -2060,6 +2060,8 @@ class LightKeyboardEngine(
             setImageDrawable(GboardIcons.drawable(GboardIcons.Type.BACKSPACE, palette.textPrimary, dp(20)))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = GboardStyle.stateRounded(palette.bgFuncKey, palette.bgFuncPressed, dp(keyCornerRadiusDp))
+            stateListAnimator = null
+            elevation = 0f
             contentDescription = "Backspace"
             keySpecs[this] = KeySpec.Backspace
         }
@@ -3881,6 +3883,8 @@ class LightKeyboardEngine(
             setTextColor(palette.textSecondary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             background = GboardStyle.circleState(Color.TRANSPARENT, palette.bgTilePressed)
+            stateListAnimator = null
+            elevation = 0f
             minHeight = dp(28)
             minimumHeight = dp(28)
             minWidth = dp(28)
@@ -3938,24 +3942,31 @@ class LightKeyboardEngine(
 
     private fun applyRootBackground() {
         if (!::rootContainer.isInitialized) return
-        val isFloating = keyboardMode == KeyboardPrefs.MODE_FLOATING ||
+        val isFloatingOrInset = keyboardMode == KeyboardPrefs.MODE_FLOATING ||
             bottomOffsetDp > 0 || leftInsetDp > 0 || rightInsetDp > 0
-        val useStackBg = isFloating ||
+        val hasSideFrame = keyboardMode == KeyboardPrefs.MODE_FLOATING ||
+            keyboardMode == KeyboardPrefs.MODE_ONE_HANDED ||
+            leftInsetDp > 0 || rightInsetDp > 0
+        val useStackBg = isFloatingOrInset ||
             keyboardMode == KeyboardPrefs.MODE_ONE_HANDED ||
             activeLowerPanel == KeyboardFeaturePanels.PanelMode.RESIZE
-        if (lastFloatingState == useStackBg && rootContainer.background != null) {
+        val bgKey = "$useStackBg|$hasSideFrame|${palette.bgCanvas}|${palette.borderSubtle}|${cachedBgScrimDrawable != null}"
+        if (lastRootBgKey == bgKey && rootContainer.background != null) {
             return
         }
-        lastFloatingState = useStackBg
+        lastRootBgKey = bgKey
         val bgDrawable = cachedBgScrimDrawable
         if (useStackBg) {
             rootContainer.setBackgroundColor(Color.TRANSPARENT)
             if (::keyboardBodyStack.isInitialized) {
-                keyboardBodyStack.background = bgDrawable
-                    ?: cachedFloatingBgDrawable
-                    ?: GboardStyle.rounded(palette.bgCanvas, dp(16), palette.borderSubtle, dp(1)).also {
-                        cachedFloatingBgDrawable = it
-                    }
+                keyboardBodyStack.background = when {
+                    bgDrawable != null -> bgDrawable
+                    hasSideFrame -> cachedFloatingBgDrawable
+                        ?: GboardStyle.rounded(palette.bgCanvas, 0, palette.borderSubtle, dp(1)).also {
+                            cachedFloatingBgDrawable = it
+                        }
+                    else -> ColorDrawable(palette.bgCanvas)
+                }
             }
         } else {
             if (bgDrawable != null) {

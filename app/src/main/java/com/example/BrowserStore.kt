@@ -22,6 +22,10 @@ object BrowserStore {
     private const val KEY_LAST_TITLE = "last_title"
     private const val KEY_LAST_SCROLL_Y = "last_scroll_y"
     private const val KEY_LAST_WAS_WEB = "last_was_web"
+    private const val KEY_TEXT_ZOOM_PCT = "text_zoom_pct"
+    const val MIN_TEXT_ZOOM_PCT = 50
+    const val MAX_TEXT_ZOOM_PCT = 200
+    const val DEFAULT_TEXT_ZOOM_PCT = 100
     private const val MAX_SEARCH_HISTORY = 40
     private const val MAX_VISITED_PAGES = 30
 
@@ -74,6 +78,17 @@ object BrowserStore {
 
     fun setRememberSessionEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_REMEMBER_SESSION, enabled).apply()
+    }
+
+    fun getTextZoomPct(context: Context): Int {
+        return prefs(context).getInt(KEY_TEXT_ZOOM_PCT, DEFAULT_TEXT_ZOOM_PCT)
+            .coerceIn(MIN_TEXT_ZOOM_PCT, MAX_TEXT_ZOOM_PCT)
+    }
+
+    fun setTextZoomPct(context: Context, zoomPct: Int): Int {
+        val clamped = zoomPct.coerceIn(MIN_TEXT_ZOOM_PCT, MAX_TEXT_ZOOM_PCT)
+        prefs(context).edit().putInt(KEY_TEXT_ZOOM_PCT, clamped).apply()
+        return clamped
     }
 
     fun getSessionState(context: Context): SessionState {

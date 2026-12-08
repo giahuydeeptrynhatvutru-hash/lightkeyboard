@@ -561,22 +561,20 @@ class ExampleRobolectricTest {
     }
     assertEquals(listOf("Ảnh", "Tệp", "Clipboard"), trayDescs)
 
-    // '+' new chat button hidden in CHAT, visible in OVERVIEW; right CHAT_MENU button switches to OVERVIEW ("Đoạn chat"); left '<' closes Gemini
-    val btnChatMenuField = KeyboardAiPanel::class.java.getDeclaredField("btnChatMenuHeader").apply { isAccessible = true }
-    val btnChatMenu = btnChatMenuField.get(aiPanel) as android.view.View
+    // '+' new chat button hidden in CHAT, visible in OVERVIEW; left CHAT_MENU button switches to OVERVIEW ("Đoạn chat")
     val btnNewChatField = KeyboardAiPanel::class.java.getDeclaredField("btnNewChatHeader").apply { isAccessible = true }
     val btnNewChat = btnNewChatField.get(aiPanel) as android.view.View
     val btnBackField = KeyboardAiPanel::class.java.getDeclaredField("btnBackHeader").apply { isAccessible = true }
     val btnBack = btnBackField.get(aiPanel) as android.view.View
     assertEquals(android.view.View.GONE, btnNewChat.visibility)
-    assertEquals(android.view.View.VISIBLE, btnChatMenu.visibility)
+    assertEquals("Đoạn chat", btnBack.contentDescription?.toString())
 
-    btnChatMenu.performClick()
+    btnBack.performClick()
     assertEquals(KeyboardAiPanel.SubView.OVERVIEW, aiPanel.currentSubView)
     assertEquals("Đoạn chat", headerTitle.text.toString())
     assertNull(headerTitle.background)
     assertEquals(android.view.View.VISIBLE, btnNewChat.visibility)
-    assertEquals(android.view.View.GONE, btnChatMenu.visibility)
+    assertEquals("Đóng Gemini", btnBack.contentDescription?.toString())
 
     // Clicking '<' in OVERVIEW closes Gemini top panel directly (reopening lands back in CHAT)
     btnBack.performClick()
@@ -1641,20 +1639,171 @@ class ExampleRobolectricTest {
     engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.BROWSER)
     assertEquals(KeyboardBrowserPanel.SubView.WEB_VIEW, engine.featurePanels.browserPanel.currentSubView)
 
-    // 4. Verify translate toggle and copy URL work without popups or crashes
-    val copyBtn = findViewByContentDesc(engine.browserPanel, "Sao chép liên kết")
+    // 4. Verify borderless space-saving layout, top-row search without title, and Gemini/NotebookLM height parity
+    val textsInSearch = mutableListOf<String>()
+    val searchHomeField = KeyboardBrowserPanel::class.java.getDeclaredField("searchHomeContainer").apply { isAccessible = true }
+    val searchHomeView = searchHomeField.get(engine.featurePanels.browserPanel) as android.view.View
+    collectAllTexts(searchHomeView, textsInSearch)
+    assertFalse("Nhớ: Bật" in textsInSearch)
+    assertFalse("Tìm" in textsInSearch)
+    assertFalse("Trình duyệt" in textsInSearch)
+    assertNull(findViewByContentDesc(engine.browserPanel, "Xoá bộ nhớ trình duyệt"))
+
+    val btnSearchBackField2 = KeyboardBrowserPanel::class.java.getDeclaredField("btnSearchBack").apply { isAccessible = true }
+    val searchBarBoxField = KeyboardBrowserPanel::class.java.getDeclaredField("searchBarBox").apply { isAccessible = true }
+    val btnSearchBackView = btnSearchBackField2.get(engine.featurePanels.browserPanel) as android.view.View
+    val searchBarBoxView = searchBarBoxField.get(engine.featurePanels.browserPanel) as android.view.View
+    assertTrue(btnSearchBackView.parent === searchBarBoxView.parent)
+    assertEquals(0, engine.browserPanel.paddingLeft)
+    assertEquals(0, engine.browserPanel.paddingRight)
+    assertTrue(searchHomeView.background is android.graphics.drawable.ColorDrawable)
+    assertEquals(KeyboardPrefs.maxSafeAiHeightDp(ctx) + 112, KeyboardPrefs.maxSafeBrowserHeightDp(ctx))
+    KeyboardPrefs.setBrowserHeightDp(ctx, 2000)
+    assertTrue(KeyboardPrefs.getBrowserHeightDp(ctx) <= KeyboardPrefs.maxSafeBrowserHeightDp(ctx))
+
+    // Reload, Copy, Dịch, and × should no longer be directly in the WebView top bar
+    val webTopBarField = KeyboardBrowserPanel::class.java.getDeclaredField("webTopBar").apply { isAccessible = true }
+    val webTopBar = webTopBarField.get(engine.featurePanels.browserPanel) as android.view.View
+    assertNull(findButtonWithText(webTopBar, "Dịch"))
+    assertNull(findViewByContentDesc(webTopBar, "Tải lại trang"))
+    assertNull(findViewByContentDesc(webTopBar, "Sao chép liên kết"))
+
+    // Open 3-dot overflow menu -> verify all 6 items (including Tải lại trang & Sao chép liên kết)
+    val menuBtn = findViewByContentDesc(engine.browserPanel, "Menu trình duyệt")
+    assertNotNull(menuBtn)
+    menuBtn!!.performClick()
+
+    val menuOverlayField = KeyboardBrowserPanel::class.java.getDeclaredField("menuOverlayContainer").apply { isAccessible = true }
+    val menuOverlay = menuOverlayField.get(engine.featurePanels.browserPanel) as android.view.View
+    assertEquals(android.view.View.VISIBLE, menuOverlay.visibility)
+
+    val menuTexts = mutableListOf<String>()
+    collectAllTexts(menuOverlay, menuTexts)
+    assertTrue("Thẻ mới" in menuTexts)
+    assertTrue("Thu phóng" in menuTexts)
+    assertTrue("Dịch" in menuTexts)
+    assertTrue("Trang cho máy tính" in menuTexts)
+    assertTrue("Tải lại trang" in menuTexts)
+    assertTrue("Sao chép liên kết" in menuTexts)
+
+    // Click Copy link inside 3-dot menu
+    val copyBtn = findViewByContentDesc(menuOverlay, "Sao chép liên kết")
     assertNotNull(copyBtn)
     copyBtn!!.performClick()
     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
     assertEquals("https://wikipedia.org", cm.primaryClip?.getItemAt(0)?.text?.toString())
+    assertEquals(android.view.View.GONE, menuOverlay.visibility)
 
-    val translateBtn = findButtonWithText(engine.browserPanel, "Dịch")
-    assertNotNull(translateBtn)
-    translateBtn!!.performClick()
+    // Click Reload inside 3-dot menu
+    menuBtn.performClick()
+    val reloadBtn = findViewByContentDesc(menuOverlay, "Tải lại trang")
+    assertNotNull(reloadBtn)
+    reloadBtn!!.performClick()
+    assertEquals(android.view.View.GONE, menuOverlay.visibility)
+
+    // Reopen 3-dot menu and toggle Translate
+    menuBtn.performClick()
+    val menuTranslateRowField = KeyboardBrowserPanel::class.java.getDeclaredField("menuTranslateRow").apply { isAccessible = true }
+    val menuTranslateRow = menuTranslateRowField.get(engine.featurePanels.browserPanel) as android.view.View
+    menuTranslateRow.performClick()
     assertTrue(BrowserStore.isGoogleTranslateUrl(BrowserStore.getSessionState(ctx).lastUrl))
-    assertEquals("Gốc", translateBtn.text.toString())
-    translateBtn.performClick()
+    assertEquals(android.view.View.GONE, menuOverlay.visibility)
+
+    // Reopen 3-dot menu -> Translate item now shows "Trang gốc" -> click to revert
+    menuBtn.performClick()
+    val menuTextsAfterTranslate = mutableListOf<String>()
+    collectAllTexts(menuOverlay, menuTextsAfterTranslate)
+    assertTrue("Trang gốc" in menuTextsAfterTranslate)
+    menuTranslateRow.performClick()
     assertEquals("https://wikipedia.org", BrowserStore.getSessionState(ctx).lastUrl)
+
+    // Test Zoom bar via 3-dot menu ("Thu phóng") -> adjusts textZoom (Chrome-style text size)
+    menuBtn.performClick()
+    val menuZoomTextField = KeyboardBrowserPanel::class.java.getDeclaredField("menuZoomText").apply { isAccessible = true }
+    val menuZoomRow = (menuZoomTextField.get(engine.featurePanels.browserPanel) as android.view.View).parent as android.view.View
+    menuZoomRow.performClick()
+
+    val zoomBarField = KeyboardBrowserPanel::class.java.getDeclaredField("zoomControlBar").apply { isAccessible = true }
+    val zoomBar = zoomBarField.get(engine.featurePanels.browserPanel) as android.view.View
+    assertEquals(android.view.View.VISIBLE, zoomBar.visibility)
+
+    val zoomInBtn = findViewByContentDesc(zoomBar, "Phóng to cỡ web")!!
+    val zoomOutBtn = findViewByContentDesc(zoomBar, "Thu nhỏ cỡ web")!!
+    val zoomResetBtn = findViewByContentDesc(zoomBar, "Đặt lại cỡ web 100%")!!
+    assertEquals(100, BrowserStore.getTextZoomPct(ctx))
+    zoomInBtn.performClick()
+    assertEquals(110, BrowserStore.getTextZoomPct(ctx))
+    zoomOutBtn.performClick()
+    assertEquals(100, BrowserStore.getTextZoomPct(ctx))
+    zoomInBtn.performClick()
+    zoomInBtn.performClick()
+    assertEquals(120, BrowserStore.getTextZoomPct(ctx))
+    zoomResetBtn.performClick()
+    assertEquals(100, BrowserStore.getTextZoomPct(ctx))
+
+    // Test Desktop site toggle ("Trang cho máy tính")
+    menuBtn.performClick()
+    val menuDesktopTextField = KeyboardBrowserPanel::class.java.getDeclaredField("menuDesktopText").apply { isAccessible = true }
+    val menuDesktopRow = (menuDesktopTextField.get(engine.featurePanels.browserPanel) as android.view.View).parent as android.view.View
+    val menuDesktopCheckField = KeyboardBrowserPanel::class.java.getDeclaredField("menuDesktopCheck").apply { isAccessible = true }
+    val menuDesktopCheck = menuDesktopCheckField.get(engine.featurePanels.browserPanel) as android.view.View
+    assertEquals(android.view.View.GONE, menuDesktopCheck.visibility)
+    menuDesktopRow.performClick()
+    menuBtn.performClick()
+    assertEquals(android.view.View.VISIBLE, menuDesktopCheck.visibility)
+    menuOverlay.performClick()
+    assertEquals(android.view.View.GONE, menuOverlay.visibility)
+
+    // Test Multi-tab creation ("Thẻ mới"), All Tabs switcher ([N]), and closing tabs
+    assertEquals(1, engine.featurePanels.browserPanel.getTabCount())
+    menuBtn.performClick()
+    val menuNewTabTextField = KeyboardBrowserPanel::class.java.getDeclaredField("menuNewTabText").apply { isAccessible = true }
+    val menuNewTabRow = (menuNewTabTextField.get(engine.featurePanels.browserPanel) as android.view.View).parent as android.view.View
+    menuNewTabRow.performClick()
+    assertEquals(2, engine.featurePanels.browserPanel.getTabCount())
+    assertEquals(KeyboardBrowserPanel.SubView.SEARCH_HOME, engine.featurePanels.browserPanel.currentSubView)
+
+    val viewTabsBtn = findViewByContentDesc(engine.browserPanel, "Xem các thẻ")
+    assertNotNull(viewTabsBtn)
+    viewTabsBtn!!.performClick()
+    assertEquals(KeyboardBrowserPanel.SubView.TABS, engine.featurePanels.browserPanel.currentSubView)
+
+    val closeTab2Btn = findViewByContentDesc(engine.browserPanel, "Đóng thẻ 2")
+    assertNotNull(closeTab2Btn)
+    closeTab2Btn!!.performClick()
+    assertEquals(1, engine.featurePanels.browserPanel.getTabCount())
+
+    // Test Home icon on WebView toolbar returns to SEARCH_HOME cleanly
+    val webTabsBtn = findViewByContentDesc(engine.browserPanel, "Các thẻ đang mở")
+    assertNotNull(webTabsBtn)
+    val tabsBackBtn = findViewByContentDesc(engine.browserPanel, "Quay lại thẻ")
+    tabsBackBtn?.performClick()
+    assertEquals(KeyboardBrowserPanel.SubView.WEB_VIEW, engine.featurePanels.browserPanel.currentSubView)
+
+    val homeBtn = findViewByContentDesc(engine.browserPanel, "Trang tìm kiếm")
+    assertNotNull(homeBtn)
+    homeBtn!!.performClick()
+    assertEquals(KeyboardBrowserPanel.SubView.SEARCH_HOME, engine.featurePanels.browserPanel.currentSubView)
+    assertEquals(KeyboardFeaturePanels.PanelMode.BROWSER, engine.getActiveTopPanel())
+
+    // Draw all new Chrome-style browser icons & tab count drawable cleanly
+    val bmp = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bmp)
+    listOf(
+      GboardIcons.Type.BROWSER,
+      GboardIcons.Type.HOME,
+      GboardIcons.Type.MORE_VERT,
+      GboardIcons.Type.NEW_TAB,
+      GboardIcons.Type.ZOOM_IN_MAGNIFIER,
+      GboardIcons.Type.DESKTOP_SITE
+    ).forEach { iconType ->
+      val d = GboardIcons.drawable(iconType, Color.WHITE, 48)
+      d.setBounds(0, 0, 48, 48)
+      d.draw(canvas)
+    }
+    val tabDrawable = GboardIcons.tabCountDrawable(12, Color.WHITE, 48)
+    tabDrawable.setBounds(0, 0, 48, 48)
+    tabDrawable.draw(canvas)
 
     imeCtrl.destroy()
   }
@@ -1810,50 +1959,44 @@ class ExampleRobolectricTest {
     ime.onCreateInputView()
     val engine = ime.engine
 
-    // 1. Gemini: arrow closes from CHAT, OVERVIEW ("Đoạn chat"), and SETTINGS
+    // 1. Gemini: CHAT left button opens OVERVIEW ("Đoạn chat"), OVERVIEW '<' closes Gemini, SETTINGS '<' returns
     val aiPanel = engine.featurePanels.aiPanel
-    val aiBackBtn = findViewByContentDesc(engine.aiPanel, "Đóng Gemini")
-    assertNotNull(aiBackBtn)
+    val aiBackBtnField = KeyboardAiPanel::class.java.getDeclaredField("btnBackHeader").apply { isAccessible = true }
+    val aiBackBtn = aiBackBtnField.get(aiPanel) as android.view.View
 
     engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.AI_CHAT)
-    aiPanel.switchSubView(KeyboardAiPanel.SubView.OVERVIEW)
-    aiBackBtn!!.performClick()
+    assertEquals("Đoạn chat", aiBackBtn.contentDescription?.toString())
+    aiBackBtn.performClick()
+    assertEquals(KeyboardAiPanel.SubView.OVERVIEW, aiPanel.currentSubView)
+    assertEquals("Đóng Gemini", aiBackBtn.contentDescription?.toString())
+    aiBackBtn.performClick()
     assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveTopPanel())
     assertEquals(android.view.View.GONE, engine.aiPanel.visibility)
 
     engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.AI_CHAT)
     aiPanel.switchSubView(KeyboardAiPanel.SubView.SETTINGS)
+    assertEquals("Quay lại", aiBackBtn.contentDescription?.toString())
     aiBackBtn.performClick()
-    assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveTopPanel())
+    assertEquals(KeyboardAiPanel.SubView.CHAT, aiPanel.currentSubView)
+    assertEquals(KeyboardFeaturePanels.PanelMode.AI_CHAT, engine.getActiveTopPanel())
 
-    // 2. Browser: arrow on SEARCH_HOME closes Browser even when a page URL is already loaded
+    // 2. Browser: Home icon in WEB_VIEW returns to SEARCH_HOME; arrow on SEARCH_HOME closes Browser
     engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.BROWSER)
     engine.featurePanels.browserPanel.searchBuffer.setText("example.com")
     engine.featurePanels.handleInlineEnter(KeyboardFeaturePanels.InputTarget.INLINE_BROWSER)
     assertEquals(KeyboardBrowserPanel.SubView.WEB_VIEW, engine.featurePanels.browserPanel.currentSubView)
 
-    val searchBackBtn = findViewByContentDesc(engine.browserPanel, "Đóng trình duyệt")
-    assertNotNull(searchBackBtn)
-    // Open SEARCH_HOME via switchToSubView reflection to match tapping URL bar in screenshot 2
-    val switchMethod = KeyboardBrowserPanel::class.java.getDeclaredMethod(
-      "switchToSubView",
-      KeyboardBrowserPanel.SubView::class.java
-    ).apply { isAccessible = true }
-    switchMethod.invoke(engine.featurePanels.browserPanel, KeyboardBrowserPanel.SubView.SEARCH_HOME)
+    val btnWebHomeField = KeyboardBrowserPanel::class.java.getDeclaredField("btnWebHome").apply { isAccessible = true }
+    val btnWebHome = btnWebHomeField.get(engine.featurePanels.browserPanel) as android.view.View
+    btnWebHome.performClick()
     assertEquals(KeyboardBrowserPanel.SubView.SEARCH_HOME, engine.featurePanels.browserPanel.currentSubView)
+    assertEquals(KeyboardFeaturePanels.PanelMode.BROWSER, engine.getActiveTopPanel())
 
     val btnSearchBackField = KeyboardBrowserPanel::class.java.getDeclaredField("btnSearchBack").apply { isAccessible = true }
     val btnSearchBack = btnSearchBackField.get(engine.featurePanels.browserPanel) as android.view.View
     btnSearchBack.performClick()
     assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveTopPanel())
     assertEquals(android.view.View.GONE, engine.browserPanel.visibility)
-
-    // Reopen Browser (in WEB_VIEW with no history) -> tapping btnWebBack exits Browser instead of bouncing
-    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.BROWSER)
-    val btnWebBackField = KeyboardBrowserPanel::class.java.getDeclaredField("btnWebBack").apply { isAccessible = true }
-    val btnWebBack = btnWebBackField.get(engine.featurePanels.browserPanel) as android.view.View
-    btnWebBack.performClick()
-    assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveTopPanel())
 
     // 3. NotebookLM: arrow closes Notebook panel cleanly
     engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.NOTEBOOK)
@@ -1895,6 +2038,171 @@ class ExampleRobolectricTest {
     assertTrue(scanAllBtn!!.measuredWidth > 0)
 
     a11yCtrl.destroy()
+  }
+
+  @Test
+  fun `gemini overview hides empty draft cards and shows single empty state line`() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    AiChatStore.loadAll(ctx).forEach { AiChatStore.deleteConversation(ctx, it.id) }
+
+    val imeCtrl = Robolectric.buildService(KeyboardService::class.java)
+    val ime = imeCtrl.create().get()
+    ime.onCreateInputView()
+    val engine = ime.engine
+    val aiPanel = engine.featurePanels.aiPanel
+
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.AI_CHAT)
+    aiPanel.switchSubView(KeyboardAiPanel.SubView.OVERVIEW)
+
+    val overviewField = KeyboardAiPanel::class.java.getDeclaredField("overviewContainer").apply { isAccessible = true }
+    val overview = overviewField.get(aiPanel) as android.widget.LinearLayout
+    val texts = mutableListOf<String>()
+    collectAllTexts(overview, texts)
+    assertTrue("Chưa có cuộc trò chuyện nào" in texts)
+    assertFalse("Cuộc trò chuyện mới" in texts)
+
+    // Once a message is appended, the conversation appears in OVERVIEW
+    val active = AiChatStore.getOrCreateActiveConversation(ctx)
+    AiChatStore.appendMessage(ctx, active.id, AiChatMessage(role = "user", text = "Xin chào Gemini"))
+    aiPanel.switchSubView(KeyboardAiPanel.SubView.OVERVIEW)
+
+    texts.clear()
+    collectAllTexts(overview, texts)
+    assertFalse("Chưa có cuộc trò chuyện nào" in texts)
+    assertTrue("Xin chào Gemini" in texts)
+
+    imeCtrl.destroy()
+  }
+
+  @Test
+  fun `keyboard container never applies rounded outer corners across modes or bottom offsets`() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    KeyboardPrefs.resetKeyboardGeometry(ctx)
+    KeyboardPrefs.setKeyboardMode(ctx, KeyboardPrefs.MODE_STANDARD)
+    KeyboardPrefs.setKeyboardBottomOffsetDp(ctx, 14)
+
+    val imeCtrl = Robolectric.buildService(KeyboardService::class.java)
+    val ime = imeCtrl.create().get()
+    ime.onCreateInputView()
+    val engine = ime.engine
+
+    fun assertNoRoundedBackground(view: android.view.View?) {
+      val bg = view?.background ?: return
+      if (bg is android.graphics.drawable.GradientDrawable) {
+        assertEquals(0f, bg.cornerRadius, 0.01f)
+      }
+    }
+
+    assertNoRoundedBackground(engine.rootContainer)
+    assertNoRoundedBackground(engine.keyboardBodyStack)
+
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.RESIZE)
+    assertNoRoundedBackground(engine.keyboardBodyStack)
+    assertNoRoundedBackground(engine.resizeOverlayView)
+
+    engine.onCloseLowerPanel()
+    engine.onKeyboardModeChanged(KeyboardPrefs.MODE_ONE_HANDED)
+    assertNoRoundedBackground(engine.keyboardBodyStack)
+
+    engine.onKeyboardModeChanged(KeyboardPrefs.MODE_FLOATING)
+    assertNoRoundedBackground(engine.keyboardBodyStack)
+
+    val symKey = findViewByContentDesc(engine.keyboardDeckContainer, "?123")
+    assertNotNull(symKey)
+    assertEquals(0f, symKey!!.elevation, 0.01f)
+    assertEquals(0f, symKey.translationZ, 0.01f)
+    assertNull(symKey.stateListAnimator)
+
+    KeyboardPrefs.resetKeyboardGeometry(ctx)
+    KeyboardPrefs.setKeyboardMode(ctx, KeyboardPrefs.MODE_STANDARD)
+    imeCtrl.destroy()
+  }
+
+  @Test
+  fun `browser gemini and notebook panels match exact total height and back button alignment`() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    KeyboardPrefs.setAiHeightDp(ctx, 140)
+    assertEquals(140 + 112, KeyboardPrefs.getBrowserHeightDp(ctx))
+
+    val imeCtrl = Robolectric.buildService(KeyboardService::class.java)
+    val ime = imeCtrl.create().get()
+    ime.onCreateInputView()
+    val engine = ime.engine
+
+    fun measureAndLayoutPanel(panel: android.view.View) {
+      panel.measure(
+        android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+        android.view.View.MeasureSpec.makeMeasureSpec(1800, android.view.View.MeasureSpec.AT_MOST)
+      )
+      panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
+    }
+
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.AI_CHAT)
+    measureAndLayoutPanel(engine.aiPanel)
+
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.NOTEBOOK)
+    measureAndLayoutPanel(engine.notebookPanel)
+
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.BROWSER)
+    measureAndLayoutPanel(engine.browserPanel)
+
+    // Total panel heights match identically across Gemini, NotebookLM, and Browser
+    assertEquals(engine.aiPanel.measuredHeight, engine.notebookPanel.measuredHeight)
+    assertEquals(engine.aiPanel.measuredHeight, engine.browserPanel.measuredHeight)
+
+    // Resizing Browser height stays synced with Gemini & NotebookLM
+    KeyboardPrefs.setBrowserHeightDp(ctx, 165 + 112)
+    assertEquals(165, KeyboardPrefs.getAiHeightDp(ctx))
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.AI_CHAT)
+    measureAndLayoutPanel(engine.aiPanel)
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.BROWSER)
+    measureAndLayoutPanel(engine.browserPanel)
+    assertEquals(engine.aiPanel.measuredHeight, engine.browserPanel.measuredHeight)
+
+    // Back chevron buttons ('<') in Gemini Overview, NotebookLM, and Browser share exact size & top/left screen coordinates
+    engine.featurePanels.aiPanel.switchSubView(KeyboardAiPanel.SubView.OVERVIEW)
+    measureAndLayoutPanel(engine.aiPanel)
+    val geminiBack = findViewByContentDesc(engine.aiPanel, "Đóng Gemini")!!
+    val notebookBack = findViewByContentDesc(engine.notebookPanel, "Đóng NotebookLM")!!
+    val browserBack = findViewByContentDesc(engine.browserPanel, "Đóng trình duyệt")!!
+
+    assertEquals(geminiBack.width, notebookBack.width)
+    assertEquals(geminiBack.height, notebookBack.height)
+    assertEquals(geminiBack.width, browserBack.width)
+    assertEquals(geminiBack.height, browserBack.height)
+
+    fun relToPanel(root: android.view.View, target: android.view.View): Pair<Int, Int> {
+      var x = 0
+      var y = 0
+      var cur: android.view.View? = target
+      while (cur != null && cur !== root) {
+        x += cur.left
+        y += cur.top
+        cur = cur.parent as? android.view.View
+      }
+      return x to y
+    }
+
+    val geminiPos = relToPanel(engine.aiPanel, geminiBack)
+    val notebookPos = relToPanel(engine.notebookPanel, notebookBack)
+    val browserPos = relToPanel(engine.browserPanel, browserBack)
+    assertEquals(geminiPos.first, notebookPos.first)
+    assertEquals(geminiPos.second, notebookPos.second)
+    assertEquals(geminiPos.first, browserPos.first)
+    assertEquals(geminiPos.second, browserPos.second)
+
+    imeCtrl.destroy()
+  }
+
+  private fun collectAllTexts(root: android.view.View, out: MutableList<String>) {
+    if (root is android.widget.TextView && root.text != null) {
+      out.add(root.text.toString())
+    }
+    if (root is android.view.ViewGroup) {
+      for (i in 0 until root.childCount) {
+        collectAllTexts(root.getChildAt(i), out)
+      }
+    }
   }
 
   private fun findViewByContentDesc(root: android.view.View, desc: String): android.view.View? {

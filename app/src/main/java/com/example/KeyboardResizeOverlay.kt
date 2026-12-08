@@ -60,7 +60,7 @@ class KeyboardResizeOverlay(
             isFocusable = true
             background = GboardStyle.rounded(
                 fillColor = surfaceTint,
-                radiusPx = dp(12),
+                radiusPx = 0,
                 strokeColor = accentStroke,
                 strokePx = dp(2)
             )

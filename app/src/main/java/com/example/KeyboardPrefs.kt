@@ -87,9 +87,9 @@ object KeyboardPrefs {
     const val MAX_AI_HEIGHT_DP = 280
 
     const val KEY_BROWSER_HEIGHT_DP = "browser_panel_height_dp"
-    const val MIN_BROWSER_HEIGHT_DP = 170
-    const val DEFAULT_BROWSER_HEIGHT_DP = 250
-    const val MAX_BROWSER_HEIGHT_DP = 460
+    const val MIN_BROWSER_HEIGHT_DP = MIN_AI_HEIGHT_DP + 112
+    const val DEFAULT_BROWSER_HEIGHT_DP = DEFAULT_AI_HEIGHT_DP + 112
+    const val MAX_BROWSER_HEIGHT_DP = MAX_AI_HEIGHT_DP + 112
 
     val GEMINI_MODEL_OPTIONS: List<Pair<String, String>> = listOf(
         "gemini-3.5-flash" to "Gemini 3.5 Flash",
@@ -257,22 +257,20 @@ object KeyboardPrefs {
     }
 
     fun maxSafeBrowserHeightDp(context: Context): Int {
-        val dm = context.resources.displayMetrics
-        val density = dm.density.coerceAtLeast(1f)
-        val screenHeightDp = (dm.heightPixels / density).toInt()
-        if (screenHeightDp <= 0) return MAX_BROWSER_HEIGHT_DP
-        val screenCapped = (screenHeightDp * 0.54f).toInt()
-        return screenCapped.coerceIn(MIN_BROWSER_HEIGHT_DP + 40, MAX_BROWSER_HEIGHT_DP)
+        return (maxSafeAiHeightDp(context) + 112)
+            .coerceIn(MIN_BROWSER_HEIGHT_DP, MAX_BROWSER_HEIGHT_DP)
     }
 
     fun getBrowserHeightDp(context: Context): Int {
-        return prefs(context).getInt(KEY_BROWSER_HEIGHT_DP, DEFAULT_BROWSER_HEIGHT_DP)
+        return (getAiHeightDp(context) + 112)
             .coerceIn(MIN_BROWSER_HEIGHT_DP, maxSafeBrowserHeightDp(context))
     }
 
     fun setBrowserHeightDp(context: Context, dp: Int) {
+        val clamped = dp.coerceIn(MIN_BROWSER_HEIGHT_DP, maxSafeBrowserHeightDp(context))
+        setAiHeightDp(context, clamped - 112)
         prefs(context).edit()
-            .putInt(KEY_BROWSER_HEIGHT_DP, dp.coerceIn(MIN_BROWSER_HEIGHT_DP, maxSafeBrowserHeightDp(context)))
+            .putInt(KEY_BROWSER_HEIGHT_DP, clamped)
             .apply()
     }
 

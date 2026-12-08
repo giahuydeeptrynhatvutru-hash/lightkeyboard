@@ -57,11 +57,20 @@ object GboardIcons {
         MODE_SPLIT,
         MODE_ONE_HANDED,
         TOUCH_COPY,
-        BROWSER
+        BROWSER,
+        HOME,
+        MORE_VERT,
+        NEW_TAB,
+        ZOOM_IN_MAGNIFIER,
+        DESKTOP_SITE
     }
 
     fun drawable(type: Type, color: Int, sizePx: Int): Drawable {
         return VectorLikeDrawable(type, color, sizePx)
+    }
+
+    fun tabCountDrawable(count: Int, color: Int, sizePx: Int): Drawable {
+        return TabCountDrawable(count.coerceAtLeast(1), color, sizePx)
     }
 
     private class VectorLikeDrawable(
@@ -138,6 +147,11 @@ object GboardIcons {
                 Type.MODE_ONE_HANDED -> drawModeOneHanded(canvas, cx, cy, s)
                 Type.TOUCH_COPY -> drawTouchCopy(canvas, cx, cy, s)
                 Type.BROWSER -> drawBrowser(canvas, cx, cy, s)
+                Type.HOME -> drawHome(canvas, cx, cy, s)
+                Type.MORE_VERT -> drawMoreVert(canvas, cx, cy, s)
+                Type.NEW_TAB -> drawNewTab(canvas, cx, cy, s)
+                Type.ZOOM_IN_MAGNIFIER -> drawZoomInMagnifier(canvas, cx, cy, s)
+                Type.DESKTOP_SITE -> drawDesktopSite(canvas, cx, cy, s)
             }
         }
 
@@ -721,12 +735,21 @@ object GboardIcons {
 
         private fun drawRegenerate(c: Canvas, cx: Float, cy: Float, s: Float) {
             val r = s * 0.28f
-            val rect = RectF(cx - r, cy - r, cx + r, cy + r)
-            c.drawArc(rect, -35f, 290f, false, strokePaint)
-            val tipX = cx + r * 0.82f
-            val tipY = cy - r * 0.52f
-            c.drawLine(tipX, tipY, tipX - s * 0.16f, tipY - s * 0.02f, strokePaint)
-            c.drawLine(tipX, tipY, tipX - s * 0.01f, tipY - s * 0.16f, strokePaint)
+            val arcCx = cx - s * 0.02f
+            val arcCy = cy + s * 0.02f
+            val rect = RectF(arcCx - r, arcCy - r, arcCx + r, arcCy + r)
+            // Clockwise arc from bottom-right (~38°) around bottom, left, and top to top-right (~-26°)
+            c.drawArc(rect, 38f, 296f, false, strokePaint)
+            val endRad = Math.toRadians(-26.0)
+            val tipX = arcCx + (r * kotlin.math.cos(endRad)).toFloat()
+            val tipY = arcCy + (r * kotlin.math.sin(endRad)).toFloat()
+            val leg = s * 0.175f
+            val arrow = Path().apply {
+                moveTo(tipX, tipY - leg)
+                lineTo(tipX, tipY)
+                lineTo(tipX - leg, tipY)
+            }
+            c.drawPath(arrow, strokePaint)
         }
 
         private fun drawSendUp(c: Canvas, cx: Float, cy: Float, s: Float) {
@@ -883,13 +906,88 @@ object GboardIcons {
         }
 
         private fun drawBrowser(c: Canvas, cx: Float, cy: Float, s: Float) {
-            val r = s * 0.34f
-            c.drawCircle(cx, cy, r, strokePaint)
-            // Equator
-            c.drawLine(cx - r, cy, cx + r, cy, strokePaint)
-            // Vertical axis & curved meridian oval
-            val rx = r * 0.48f
-            c.drawOval(RectF(cx - rx, cy - r, cx + rx, cy + r), strokePaint)
+            // Magnifying glass icon for Browser
+            val r = s * 0.25f
+            val lcx = cx - s * 0.08f
+            val lcy = cy - s * 0.08f
+            c.drawCircle(lcx, lcy, r, strokePaint)
+            val cos45 = 0.7071f
+            val startX = lcx + r * cos45
+            val startY = lcy + r * cos45
+            val endX = cx + s * 0.34f
+            val endY = cy + s * 0.34f
+            c.drawLine(startX, startY, endX, endY, strokePaint)
+        }
+
+        private fun drawHome(c: Canvas, cx: Float, cy: Float, s: Float) {
+            val w = s * 0.64f
+            val h = s * 0.62f
+            val left = cx - w / 2f
+            val right = cx + w / 2f
+            val top = cy - h / 2f
+            val bottom = cy + h / 2f
+            val eaveY = cy - s * 0.04f
+            val path = Path().apply {
+                moveTo(left, eaveY)
+                lineTo(cx, top)
+                lineTo(right, eaveY)
+                moveTo(left + w * 0.14f, eaveY - s * 0.03f)
+                lineTo(left + w * 0.14f, bottom)
+                lineTo(cx - w * 0.14f, bottom)
+                lineTo(cx - w * 0.14f, bottom - h * 0.34f)
+                lineTo(cx + w * 0.14f, bottom - h * 0.34f)
+                lineTo(cx + w * 0.14f, bottom)
+                lineTo(right - w * 0.14f, bottom)
+                lineTo(right - w * 0.14f, eaveY - s * 0.03f)
+            }
+            c.drawPath(path, strokePaint)
+        }
+
+        private fun drawMoreVert(c: Canvas, cx: Float, cy: Float, s: Float) {
+            val r = (s * 0.072f).coerceAtLeast(2.2f)
+            val dy = s * 0.24f
+            c.drawCircle(cx, cy - dy, r, fillPaint)
+            c.drawCircle(cx, cy, r, fillPaint)
+            c.drawCircle(cx, cy + dy, r, fillPaint)
+        }
+
+        private fun drawNewTab(c: Canvas, cx: Float, cy: Float, s: Float) {
+            val half = s * 0.33f
+            val r = s * 0.10f
+            c.drawRoundRect(RectF(cx - half, cy - half, cx + half, cy + half), r, r, strokePaint)
+            val plusHalf = s * 0.16f
+            c.drawLine(cx - plusHalf, cy, cx + plusHalf, cy, strokePaint)
+            c.drawLine(cx, cy - plusHalf, cx, cy + plusHalf, strokePaint)
+        }
+
+        private fun drawZoomInMagnifier(c: Canvas, cx: Float, cy: Float, s: Float) {
+            val r = s * 0.27f
+            val lcx = cx - s * 0.07f
+            val lcy = cy - s * 0.07f
+            c.drawCircle(lcx, lcy, r, strokePaint)
+            val plusR = s * 0.13f
+            val prevW = strokePaint.strokeWidth
+            strokePaint.strokeWidth = (s * 0.078f).coerceAtLeast(1.8f)
+            c.drawLine(lcx - plusR, lcy, lcx + plusR, lcy, strokePaint)
+            c.drawLine(lcx, lcy - plusR, lcx, lcy + plusR, strokePaint)
+            strokePaint.strokeWidth = prevW
+            val cos45 = 0.7071f
+            val startX = lcx + r * cos45
+            val startY = lcy + r * cos45
+            c.drawLine(startX, startY, cx + s * 0.34f, cy + s * 0.34f, strokePaint)
+        }
+
+        private fun drawDesktopSite(c: Canvas, cx: Float, cy: Float, s: Float) {
+            val w = s * 0.70f
+            val h = s * 0.46f
+            val left = cx - w / 2f
+            val top = cy - s * 0.28f
+            val rect = RectF(left, top, left + w, top + h)
+            c.drawRoundRect(rect, s * 0.07f, s * 0.07f, strokePaint)
+            val standTop = rect.bottom
+            val baseY = cy + s * 0.30f
+            c.drawLine(cx, standTop, cx, baseY, strokePaint)
+            c.drawLine(cx - s * 0.20f, baseY, cx + s * 0.20f, baseY, strokePaint)
         }
 
         override fun setAlpha(alpha: Int) {
@@ -900,6 +998,66 @@ object GboardIcons {
         override fun setColorFilter(colorFilter: ColorFilter?) {
             strokePaint.colorFilter = colorFilter
             fillPaint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    private class TabCountDrawable(
+        private val count: Int,
+        private val color: Int,
+        private val sizePx: Int
+    ) : Drawable() {
+
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = this@TabCountDrawable.color
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = this@TabCountDrawable.color
+            style = Paint.Style.FILL
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+
+        override fun getIntrinsicWidth(): Int = sizePx
+        override fun getIntrinsicHeight(): Int = sizePx
+
+        override fun draw(canvas: Canvas) {
+            val w = bounds.width().takeIf { it > 0 }?.toFloat() ?: sizePx.toFloat()
+            val h = bounds.height().takeIf { it > 0 }?.toFloat() ?: sizePx.toFloat()
+            val s = minOf(w, h)
+            val cx = bounds.left + w / 2f
+            val cy = bounds.top + h / 2f
+
+            strokePaint.strokeWidth = (s * 0.088f).coerceAtLeast(2f)
+            val half = s * 0.35f
+            val radius = s * 0.12f
+            canvas.drawRoundRect(RectF(cx - half, cy - half, cx + half, cy + half), radius, radius, strokePaint)
+
+            val label = if (count > 99) "99+" else count.toString()
+            textPaint.textSize = when {
+                label.length >= 3 -> s * 0.27f
+                label.length == 2 -> s * 0.35f
+                else -> s * 0.42f
+            }
+            val fm = textPaint.fontMetrics
+            val baseline = cy - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(label, cx, baseline, textPaint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            strokePaint.alpha = alpha
+            textPaint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            strokePaint.colorFilter = colorFilter
+            textPaint.colorFilter = colorFilter
         }
 
         @Deprecated("Deprecated in Java")
