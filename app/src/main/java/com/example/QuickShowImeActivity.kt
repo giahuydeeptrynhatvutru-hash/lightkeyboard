@@ -32,14 +32,29 @@ import android.widget.Toast
 class QuickShowImeActivity : Activity() {
 
     companion object {
+        const val EXTRA_PIN_MODE_LAUNCH = "extra_pin_mode_launch"
+
         @Volatile
         private var activeInstance: QuickShowImeActivity? = null
+
+        fun isHostActive(): Boolean = activeInstance?.let { !it.isPinHandoffTrampoline } == true
+
+        fun handoffToMessengerAfterPin() {
+            val inst = activeInstance ?: return
+            KeyboardService.requestShowAfterTileCollapse()
+            KeyboardService.activeInstance?.scheduleTileShowWatchdog()
+            inst.runOnUiThread {
+                if (!inst.isFinishing && !inst.isDestroyed) {
+                    inst.finishCleanly(hideIme = false)
+                }
+            }
+        }
 
         fun notifyImeHiddenIfNeeded() {
             val inst = activeInstance ?: return
             inst.runOnUiThread {
                 if (!inst.isFinishing && !inst.isDestroyed) {
-                    inst.finishCleanly()
+                    inst.finishCleanly(hideIme = false)
                 }
             }
         }
@@ -49,16 +64,13 @@ class QuickShowImeActivity : Activity() {
     private lateinit var topBar: LinearLayout
     private var hasShownPickerForDefault = false
     private var pendingShowRunnable: Runnable? = null
+    private var isPinHandoffTrampoline = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         activeInstance = this
 
         window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
-        window.setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-        )
 
         if (!isLightKeyboardEnabled()) {
             Toast.makeText(
@@ -72,9 +84,30 @@ class QuickShowImeActivity : Activity() {
                 })
             } catch (_: Throwable) {
             }
-            finishCleanly()
+            finishCleanly(hideIme = false)
             return
         }
+
+        val pinModeLaunch = intent?.getBooleanExtra(EXTRA_PIN_MODE_LAUNCH, false) == true
+        val canDirectPinHandoff = pinModeLaunch &&
+            KeyboardService.activeInstance != null &&
+            isLightKeyboardDefault() &&
+            (TouchCopyAccessibilityService.instance != null || PinnedKeyboardOverlayService.canDrawOverlays(this))
+        if (canDirectPinHandoff) {
+            isPinHandoffTrampoline = true
+            window.setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            )
+            setContentView(View(this).apply { setBackgroundColor(Color.TRANSPARENT) })
+            overridePendingTransition(0, 0)
+            return
+        }
+
+        window.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+        )
 
         val palette = KeyboardTheme.resolve(this)
         val root = FrameLayout(this).apply {
@@ -181,11 +214,22 @@ class QuickShowImeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (isPinHandoffTrampoline) {
+            KeyboardService.requestShowAfterTileCollapse()
+            KeyboardService.activeInstance?.scheduleTileShowWatchdog()
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) {
+                    finishCleanly(hideIme = false)
+                }
+            }
+            return
+        }
         scheduleShowIme()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (isPinHandoffTrampoline) return
         if (hasFocus) {
             if (!isLightKeyboardDefault() && !hasShownPickerForDefault) {
                 hasShownPickerForDefault = true
@@ -202,11 +246,15 @@ class QuickShowImeActivity : Activity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
-        scheduleShowIme()
+        if (!isPinHandoffTrampoline) {
+            scheduleShowIme()
+        }
     }
 
     override fun onDestroy() {
-        pendingShowRunnable?.let { hostEditText.removeCallbacks(it) }
+        if (::hostEditText.isInitialized) {
+            pendingShowRunnable?.let { hostEditText.removeCallbacks(it) }
+        }
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -229,9 +277,15 @@ class QuickShowImeActivity : Activity() {
     }
 
     private fun isLightKeyboardEnabled(): Boolean {
+        if (KeyboardService.activeInstance != null) return true
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return false
         return try {
-            imm.enabledInputMethodList.any { it.packageName == packageName }
+            if (imm.enabledInputMethodList.any { it.packageName == packageName }) {
+                true
+            } else {
+                val raw = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_INPUT_METHODS) ?: ""
+                raw.contains(packageName)
+            }
         } catch (_: Throwable) {
             true
         }
@@ -248,13 +302,15 @@ class QuickShowImeActivity : Activity() {
         }
     }
 
-    private fun finishCleanly() {
-        try {
-            if (::hostEditText.isInitialized) {
-                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                imm?.hideSoftInputFromWindow(hostEditText.windowToken, 0)
+    private fun finishCleanly(hideIme: Boolean = true) {
+        if (hideIme) {
+            try {
+                if (::hostEditText.isInitialized) {
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.hideSoftInputFromWindow(hostEditText.windowToken, 0)
+                }
+            } catch (_: Throwable) {
             }
-        } catch (_: Throwable) {
         }
         finish()
         overridePendingTransition(0, 0)

@@ -90,6 +90,7 @@ class KeyboardAiPanel(
     private lateinit var rootPanel: LinearLayout
     private lateinit var btnBackHeader: ImageButton
     private lateinit var headerTitlePill: TextView
+    private lateinit var btnChatMenuHeader: ImageButton
     private lateinit var btnNewChatHeader: ImageButton
     private lateinit var btnSettingsHeader: ImageButton
     private lateinit var bodyFrame: FrameLayout
@@ -199,17 +200,11 @@ class KeyboardAiPanel(
         }
 
         btnBackHeader = ImageButton(context).apply {
-            setImageDrawable(GboardIcons.drawable(GboardIcons.Type.CHAT_MENU, pal.textPrimary, dp(20)))
+            setImageDrawable(GboardIcons.drawable(GboardIcons.Type.CHEVRON_LEFT, pal.textPrimary, dp(20)))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = GboardStyle.circleState(Color.TRANSPARENT, pal.bgTilePressed)
-            contentDescription = "Đoạn chat"
-            setOnClickListener {
-                if (currentSubView == SubView.CHAT) {
-                    switchSubView(SubView.OVERVIEW)
-                } else {
-                    handleBackPressed()
-                }
-            }
+            contentDescription = "Đóng Gemini"
+            setOnClickListener { handleBackPressed() }
         }
         header.addView(btnBackHeader, FrameLayout.LayoutParams(
             dp(36),
@@ -227,7 +222,7 @@ class KeyboardAiPanel(
             background = null
             isClickable = false
             isFocusable = false
-            setPadding(dp(44), dp(4), dp(44), dp(4))
+            setPadding(dp(80), dp(4), dp(80), dp(4))
         }
         header.addView(headerTitlePill, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -239,6 +234,17 @@ class KeyboardAiPanel(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+
+        btnChatMenuHeader = ImageButton(context).apply {
+            setImageDrawable(GboardIcons.drawable(GboardIcons.Type.CHAT_MENU, pal.textPrimary, dp(20)))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = GboardStyle.circleState(Color.TRANSPARENT, pal.bgTilePressed)
+            contentDescription = "Đoạn chat"
+            setOnClickListener { switchSubView(SubView.OVERVIEW) }
+        }
+        rightActions.addView(btnChatMenuHeader, LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+            marginEnd = dp(4)
+        })
 
         btnNewChatHeader = ImageButton(context).apply {
             setImageDrawable(GboardIcons.drawable(GboardIcons.Type.PLUS, pal.textPrimary, dp(19)))
@@ -652,15 +658,11 @@ class KeyboardAiPanel(
     }
 
     private fun handleBackPressed() {
-        when (currentSubView) {
-            SubView.CHAT -> {
-                isPlusTrayOpen = false
-                isClipboardPickerOpen = false
-                host.onCloseTopPanel()
-            }
-            SubView.OVERVIEW -> switchSubView(SubView.CHAT)
-            SubView.SETTINGS -> switchSubView(settingsReturnView)
-        }
+        isPlusTrayOpen = false
+        isClipboardPickerOpen = false
+        selectedOverviewActionConvoId = null
+        renamingConvoId = null
+        host.onCloseTopPanel()
     }
 
     fun startNewConversation() {
@@ -682,16 +684,19 @@ class KeyboardAiPanel(
         overviewScroll.visibility = if (currentSubView == SubView.OVERVIEW) View.VISIBLE else View.GONE
         settingsScroll.visibility = if (currentSubView == SubView.SETTINGS) View.VISIBLE else View.GONE
 
-        // Top Bar adapts cleanly: NO '+' inside CHAT, '+' ONLY in OVERVIEW
+        // Top Bar adapts cleanly: '≡' only in CHAT, '+' only in OVERVIEW, '<' always exits Gemini
+        btnChatMenuHeader.visibility = if (currentSubView == SubView.CHAT) View.VISIBLE else View.GONE
         btnNewChatHeader.visibility = if (currentSubView == SubView.OVERVIEW) View.VISIBLE else View.GONE
         btnSettingsHeader.visibility = if (currentSubView == SubView.SETTINGS) View.GONE else View.VISIBLE
 
+        ensureCachedPanelIcons()
+        btnBackHeader.setImageDrawable(cachedBackChevronIcon)
+        btnBackHeader.contentDescription = "Đóng Gemini"
+        btnChatMenuHeader.setImageDrawable(cachedChatMenuIcon)
+
         when (currentSubView) {
             SubView.CHAT -> {
-                ensureCachedPanelIcons()
-                btnBackHeader.setImageDrawable(cachedChatMenuIcon)
-                btnBackHeader.contentDescription = "Đoạn chat"
-                headerTitlePill.setPadding(dp(44), dp(4), dp(44), dp(4))
+                headerTitlePill.setPadding(dp(80), dp(4), dp(80), dp(4))
                 headerTitlePill.text = convo.title
                 headerTitlePill.background = null
                 headerTitlePill.setTextColor(pal.textPrimary)
@@ -701,9 +706,6 @@ class KeyboardAiPanel(
                 renderClipboardChooser()
             }
             SubView.OVERVIEW -> {
-                ensureCachedPanelIcons()
-                btnBackHeader.setImageDrawable(cachedBackChevronIcon)
-                btnBackHeader.contentDescription = "Quay lại"
                 headerTitlePill.setPadding(dp(80), dp(4), dp(80), dp(4))
                 headerTitlePill.text = "Đoạn chat"
                 headerTitlePill.background = null
@@ -711,9 +713,6 @@ class KeyboardAiPanel(
                 renderOverviewList()
             }
             SubView.SETTINGS -> {
-                ensureCachedPanelIcons()
-                btnBackHeader.setImageDrawable(cachedBackChevronIcon)
-                btnBackHeader.contentDescription = "Quay lại"
                 headerTitlePill.setPadding(dp(44), dp(4), dp(44), dp(4))
                 headerTitlePill.text = "Cài đặt Gemini"
                 headerTitlePill.background = null

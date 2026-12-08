@@ -159,6 +159,7 @@ class TouchCopyAccessibilityService : AccessibilityService() {
         endPickSession(restoreOverlays = false)
         removeResultOverlay()
         removeFloatingBubble()
+        PinnedKeyboardOverlayHost.onHostDestroyed("a11y")
         instance = null
         return super.onUnbind(intent)
     }
@@ -168,6 +169,7 @@ class TouchCopyAccessibilityService : AccessibilityService() {
         endPickSession(restoreOverlays = false)
         removeResultOverlay()
         removeFloatingBubble()
+        PinnedKeyboardOverlayHost.onHostDestroyed("a11y")
         instance = null
         super.onDestroy()
     }
@@ -187,7 +189,7 @@ class TouchCopyAccessibilityService : AccessibilityService() {
             }
             if (activeResultOverlay != null) {
                 removeResultOverlay()
-                PinnedKeyboardOverlayService.setTemporarilyHiddenForPick(this, false)
+                KeyboardService.resumeAfterScreenTool(this)
                 syncFloatingBubbleVisibility(this)
                 return true
             }
@@ -281,6 +283,12 @@ class TouchCopyAccessibilityService : AccessibilityService() {
         pickStartMs = System.currentTimeMillis()
 
         removeFloatingBubble()
+        KeyboardService.pauseForScreenTool()
+        KeyboardService.activeInstance?.let { ime ->
+            if (ime.isImeViewCurrentlyShown) {
+                ime.requestHideSelf(0)
+            }
+        }
         PinnedKeyboardOverlayService.setTemporarilyHiddenForPick(this, true)
 
         showPickOverlays()
@@ -294,7 +302,7 @@ class TouchCopyAccessibilityService : AccessibilityService() {
         setTouchExplorationActive(false)
         removePickOverlays()
         if (restoreOverlays && activeResultOverlay == null) {
-            PinnedKeyboardOverlayService.setTemporarilyHiddenForPick(this, false)
+            KeyboardService.resumeAfterScreenTool(this)
             syncFloatingBubbleVisibility(this)
         }
     }
@@ -345,7 +353,7 @@ class TouchCopyAccessibilityService : AccessibilityService() {
             host = object : TouchCopySweepSheet.Host {
                 override fun onDismiss() {
                     removeResultOverlay()
-                    PinnedKeyboardOverlayService.setTemporarilyHiddenForPick(this@TouchCopyAccessibilityService, false)
+                    KeyboardService.resumeAfterScreenTool(this@TouchCopyAccessibilityService)
                     syncFloatingBubbleVisibility(this@TouchCopyAccessibilityService)
                 }
 
@@ -356,7 +364,7 @@ class TouchCopyAccessibilityService : AccessibilityService() {
 
                 override fun onCopied(copiedText: String) {
                     removeResultOverlay()
-                    PinnedKeyboardOverlayService.setTemporarilyHiddenForPick(this@TouchCopyAccessibilityService, false)
+                    KeyboardService.resumeAfterScreenTool(this@TouchCopyAccessibilityService)
                     syncFloatingBubbleVisibility(this@TouchCopyAccessibilityService)
                 }
             }
@@ -380,6 +388,11 @@ class TouchCopyAccessibilityService : AccessibilityService() {
         }
         activeResultOverlay = null
         activeResultRefs = null
+    }
+
+    internal fun cancelAndClearUi() {
+        removeResultOverlay()
+        endPickSession(restoreOverlays = true)
     }
 
     private fun setTouchExplorationActive(active: Boolean) {
@@ -423,8 +436,9 @@ class TouchCopyAccessibilityService : AccessibilityService() {
 
         val hud = buildHudPill()
         hudOverlayRoot = hud
+        val maxHudWidth = (screenWidthPx - dp(20)).coerceAtLeast(dp(260))
         val hudLp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            maxHudWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -473,16 +487,17 @@ class TouchCopyAccessibilityService : AccessibilityService() {
         }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(8) })
 
         val status = TextView(this).apply {
-            text = "Chạm hoặc kéo vào chữ để chọn"
+            text = "Chạm vào chữ để chọn"
             setTextColor(Color.parseColor("#F8FAFC"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             maxLines = 1
+            isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
             contentDescription = TouchCopyNodeExtractor.OVERLAY_HUD_MARKER
         }
         hudStatusLabel = status
-        pill.addView(status, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        pill.addView(status, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = dp(8)
         })
 
@@ -493,6 +508,9 @@ class TouchCopyAccessibilityService : AccessibilityService() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             background = GboardStyle.stateRounded(Color.parseColor("#4ADE80"), Color.parseColor("#22C55E"), dp(14))
+            maxLines = 1
+            isSingleLine = true
+            includeFontPadding = false
             minHeight = dp(32)
             minimumHeight = dp(32)
             minWidth = 0
@@ -521,11 +539,14 @@ class TouchCopyAccessibilityService : AccessibilityService() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             background = GboardStyle.stateRounded(Color.parseColor("#334155"), Color.parseColor("#475569"), dp(14))
+            maxLines = 1
+            isSingleLine = true
+            includeFontPadding = false
             minHeight = dp(32)
             minimumHeight = dp(32)
-            minWidth = 0
-            minimumWidth = 0
-            setPadding(dp(10), 0, dp(10), 0)
+            minWidth = dp(46)
+            minimumWidth = dp(46)
+            setPadding(dp(12), 0, dp(12), 0)
             contentDescription = TouchCopyNodeExtractor.HUD_ACTION_CANCEL_DESC
             setOnHoverListener { _, ev ->
                 if (ev.actionMasked == MotionEvent.ACTION_HOVER_ENTER) {

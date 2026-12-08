@@ -56,7 +56,8 @@ object GboardIcons {
         MODE_FLOATING,
         MODE_SPLIT,
         MODE_ONE_HANDED,
-        TOUCH_COPY
+        TOUCH_COPY,
+        BROWSER
     }
 
     fun drawable(type: Type, color: Int, sizePx: Int): Drawable {
@@ -136,6 +137,7 @@ object GboardIcons {
                 Type.MODE_SPLIT -> drawModeSplit(canvas, cx, cy, s)
                 Type.MODE_ONE_HANDED -> drawModeOneHanded(canvas, cx, cy, s)
                 Type.TOUCH_COPY -> drawTouchCopy(canvas, cx, cy, s)
+                Type.BROWSER -> drawBrowser(canvas, cx, cy, s)
             }
         }
 
@@ -570,11 +572,72 @@ object GboardIcons {
         }
 
         private fun drawLanguage(c: Canvas, cx: Float, cy: Float, s: Float) {
-            val r = s * 0.34f
-            c.drawCircle(cx, cy, r, strokePaint)
-            c.drawLine(cx - r, cy, cx + r, cy, strokePaint)
-            c.drawLine(cx, cy - r, cx, cy + r, strokePaint)
-            c.drawOval(RectF(cx - r * 0.48f, cy - r, cx + r * 0.48f, cy + r), strokePaint)
+            val prevWidth = strokePaint.strokeWidth
+            val mainSw = (s * 0.062f).coerceAtLeast(1.8f)
+            val glyphSw = (s * 0.052f).coerceAtLeast(1.5f)
+            val br = s * 0.195f
+
+            // Top-right circular speech bubble (tail at bottom-right) with '文'
+            val rx = cx + s * 0.165f
+            val ry = cy - s * 0.135f
+            val topBubble = Path().apply {
+                arcTo(RectF(rx - br, ry - br, rx + br, ry + br), 58f, 326f, true)
+                lineTo(rx + br * 0.98f, ry + br * 0.90f)
+                close()
+            }
+            strokePaint.strokeWidth = mainSw
+            c.drawPath(topBubble, strokePaint)
+
+            strokePaint.strokeWidth = glyphSw
+            c.drawLine(rx, ry - br * 0.46f, rx, ry - br * 0.27f, strokePaint)
+            c.drawLine(rx - br * 0.44f, ry - br * 0.22f, rx + br * 0.44f, ry - br * 0.22f, strokePaint)
+            val wenRight = Path().apply {
+                moveTo(rx + br * 0.28f, ry - br * 0.19f)
+                quadTo(rx + br * 0.08f, ry + br * 0.18f, rx - br * 0.36f, ry + br * 0.44f)
+            }
+            c.drawPath(wenRight, strokePaint)
+            val wenLeft = Path().apply {
+                moveTo(rx - br * 0.22f, ry - br * 0.04f)
+                quadTo(rx + br * 0.05f, ry + br * 0.22f, rx + br * 0.38f, ry + br * 0.44f)
+            }
+            c.drawPath(wenLeft, strokePaint)
+
+            // Bottom-left circular speech bubble (tail at bottom-left) with 'A'
+            val lx = cx - s * 0.165f
+            val ly = cy + s * 0.135f
+            val botBubble = Path().apply {
+                arcTo(RectF(lx - br, ly - br, lx + br, ly + br), 156f, 326f, true)
+                lineTo(lx - br * 0.98f, ly + br * 0.90f)
+                close()
+            }
+            strokePaint.strokeWidth = mainSw
+            c.drawPath(botBubble, strokePaint)
+
+            strokePaint.strokeWidth = glyphSw
+            c.drawLine(lx, ly - br * 0.43f, lx - br * 0.34f, ly + br * 0.41f, strokePaint)
+            c.drawLine(lx, ly - br * 0.43f, lx + br * 0.34f, ly + br * 0.41f, strokePaint)
+            c.drawLine(lx - br * 0.22f, ly + br * 0.14f, lx + br * 0.22f, ly + br * 0.14f, strokePaint)
+
+            // Two curved swap arrows connecting the two bubbles
+            strokePaint.strokeWidth = mainSw
+            val ar = s * 0.365f
+            val arrowRect = RectF(cx - ar, cy - ar, cx + ar, cy + ar)
+
+            // Top-left arrow curving down toward 'A' bubble
+            c.drawArc(arrowRect, -114f, -48f, false, strokePaint)
+            val tx1 = cx - ar * 0.951f
+            val ty1 = cy - ar * 0.309f
+            c.drawLine(tx1, ty1, tx1 - s * 0.065f, ty1 - s * 0.095f, strokePaint)
+            c.drawLine(tx1, ty1, tx1 + s * 0.105f, ty1 - s * 0.055f, strokePaint)
+
+            // Bottom-right arrow curving up toward '文' bubble
+            c.drawArc(arrowRect, 66f, -48f, false, strokePaint)
+            val tx2 = cx + ar * 0.951f
+            val ty2 = cy + ar * 0.309f
+            c.drawLine(tx2, ty2, tx2 + s * 0.065f, ty2 + s * 0.095f, strokePaint)
+            c.drawLine(tx2, ty2, tx2 - s * 0.105f, ty2 + s * 0.055f, strokePaint)
+
+            strokePaint.strokeWidth = prevWidth
         }
 
         private fun drawPlus(c: Canvas, cx: Float, cy: Float, s: Float) {
@@ -817,6 +880,16 @@ object GboardIcons {
             val ty = cy + s * 0.20f
             c.drawCircle(tx, ty, s * 0.13f, strokePaint)
             c.drawCircle(tx, ty, s * 0.055f, fillPaint)
+        }
+
+        private fun drawBrowser(c: Canvas, cx: Float, cy: Float, s: Float) {
+            val r = s * 0.34f
+            c.drawCircle(cx, cy, r, strokePaint)
+            // Equator
+            c.drawLine(cx - r, cy, cx + r, cy, strokePaint)
+            // Vertical axis & curved meridian oval
+            val rx = r * 0.48f
+            c.drawOval(RectF(cx - rx, cy - r, cx + rx, cy + r), strokePaint)
         }
 
         override fun setAlpha(alpha: Int) {

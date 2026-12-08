@@ -52,10 +52,12 @@ class KeyboardFeaturePanels(
         SOUND_HAPTIC,
         FONT_SIZE,
         MODE,
+        LANGUAGE,
         RESIZE,
         TRANSLATE,
         AI_CHAT,
         NOTEBOOK,
+        BROWSER,
         EMOJI
     }
 
@@ -65,7 +67,9 @@ class KeyboardFeaturePanels(
         INLINE_AI,
         INLINE_AI_INSTRUCTIONS,
         INLINE_AI_RENAME,
-        INLINE_NOTEBOOK
+        INLINE_NOTEBOOK,
+        INLINE_BROWSER,
+        INLINE_BROWSER_WEB
     }
 
     data class FeatureDescriptor(
@@ -85,6 +89,7 @@ class KeyboardFeaturePanels(
             FeatureDescriptor("text_edit", "Chỉnh sửa văn bản", "Sửa", GboardIcons.Type.TEXT_EDIT),
             FeatureDescriptor("mode", "Chế độ", "Chế độ", GboardIcons.Type.KEYBOARD),
             FeatureDescriptor("pin_keyboard", "Ghim bàn phím", "Ghim phím", GboardIcons.Type.PIN),
+            FeatureDescriptor("vi_en", "Ngôn ngữ", "Ngôn ngữ", GboardIcons.Type.LANGUAGE),
             FeatureDescriptor("number_row", "Hàng số", "Số", GboardIcons.Type.NUMBER_ROW),
             FeatureDescriptor("sound_haptic", "Âm thanh & Rung", "Âm thanh", GboardIcons.Type.SOUND_HAPTIC),
             FeatureDescriptor("emoji", "Emoji", "Emoji", GboardIcons.Type.EMOJI),
@@ -93,15 +98,13 @@ class KeyboardFeaturePanels(
             FeatureDescriptor("translate", "Dịch", "Dịch", GboardIcons.Type.TRANSLATE, isPillOnToolbar = true),
             FeatureDescriptor("ai", "Gemini", "Gemini", GboardIcons.Type.AI_SPARK, isPillOnToolbar = true),
             FeatureDescriptor("notebook", "NotebookLM", "NotebookLM", GboardIcons.Type.NOTEBOOK, isPillOnToolbar = true),
+            FeatureDescriptor("browser", "Trình duyệt", "Trình duyệt", GboardIcons.Type.BROWSER, isPillOnToolbar = true),
             FeatureDescriptor("settings", "Cài đặt", "Cài đặt", GboardIcons.Type.SETTINGS)
         )
 
         fun descriptorFor(id: String): FeatureDescriptor? = ALL_FEATURES.firstOrNull { it.id == id }
 
         fun hubDisplayInfo(id: String, isVietnamese: Boolean): Pair<String, GboardIcons.Type>? {
-            if (id == "vi_en") {
-                return (if (isVietnamese) "Tiếng Việt" else "English") to GboardIcons.Type.LANGUAGE
-            }
             val desc = descriptorFor(id) ?: return null
             return desc.toolbarLabel to desc.iconType
         }
@@ -109,12 +112,20 @@ class KeyboardFeaturePanels(
 
     interface HostCallbacks {
         fun onCloseLowerPanel()
+        fun onCompleteLowerPanelAction() = onCloseLowerPanel()
         fun onCloseTopPanel()
         fun onOpenPanel(mode: PanelMode)
         fun onSetInputTarget(target: InputTarget)
+        fun getActiveTopPanel(): PanelMode = PanelMode.NONE
+        fun getActiveLowerPanel(): PanelMode = PanelMode.NONE
         fun onToggleNumberRow()
         fun isShowNumberRow(): Boolean
         fun onToggleViEn()
+        fun onSetVietnameseMode(enabled: Boolean) {
+            if (enabled != isVietnameseMode()) {
+                onToggleViEn()
+            }
+        }
         fun isVietnameseMode(): Boolean
         fun onOpenSettings()
         fun onOpenDestination(destination: String) {
@@ -166,25 +177,29 @@ class KeyboardFeaturePanels(
         getPalette = { palette },
         host = host
     )
+    val browserPanel = KeyboardBrowserPanel(
+        context = context,
+        clipboardStore = clipboardStore,
+        getPalette = { palette },
+        host = host
+    )
 
     // Inline buffers (Vietnamese Telex only)
     val translateBuffer = InlineTextBuffer()
     val aiBuffer: InlineTextBuffer get() = aiPanel.promptBuffer
 
     // Hub tile references for dynamic active/pinned badges & drag-to-swap
+    private data class HubTileRef(
+        val iconCard: FrameLayout,
+        val iconView: ImageView,
+        val labelTv: TextView?,
+        val iconType: GboardIcons.Type
+    )
+
     private var hubPanelContainer: LinearLayout? = null
     private var hubScrollView: ScrollView? = null
     private var hubGrid: GridLayout? = null
-    private var hubNumberRowCard: FrameLayout? = null
-    private var hubNumberRowIcon: ImageView? = null
-    private var hubNumberRowLabel: TextView? = null
-    private var hubViEnCard: FrameLayout? = null
-    private var hubViEnIcon: ImageView? = null
-    private var hubViEnLabel: TextView? = null
-    private var hubModeCard: FrameLayout? = null
-    private var hubModeIcon: ImageView? = null
-    private var hubPinCard: FrameLayout? = null
-    private var hubPinIcon: ImageView? = null
+    private val hubTileRefs = linkedMapOf<String, HubTileRef>()
     private val hubVisibleTiles = linkedMapOf<String, LinearLayout>()
     private var lastHubSignature: String? = null
 
@@ -217,6 +232,17 @@ class KeyboardFeaturePanels(
     private var modeSideRow: LinearLayout? = null
     private var btnModeLeftSide: Button? = null
     private var btnModeRightSide: Button? = null
+
+    // Language Picker inline panel UI (Tiếng Việt / English)
+    private data class LanguageOptionRefs(
+        val isVietnamese: Boolean,
+        val card: LinearLayout,
+        val codeBadge: TextView,
+        val title: TextView,
+        val subtitle: TextView,
+        val checkIcon: ImageView
+    )
+    private val languageOptionRefs = mutableListOf<LanguageOptionRefs>()
 
     // Emoji UI & state
     private var activeEmojiCategoryId: String = "smileys"
@@ -317,6 +343,8 @@ class KeyboardFeaturePanels(
             InputTarget.INLINE_AI_INSTRUCTIONS -> aiPanel.instructionsBuffer
             InputTarget.INLINE_AI_RENAME -> aiPanel.renameBuffer
             InputTarget.INLINE_NOTEBOOK -> notebookHelper.promptBuffer
+            InputTarget.INLINE_BROWSER -> browserPanel.searchBuffer
+            InputTarget.INLINE_BROWSER_WEB -> browserPanel.webFieldBuffer
         }
     }
 
@@ -327,6 +355,8 @@ class KeyboardFeaturePanels(
             InputTarget.INLINE_AI_INSTRUCTIONS,
             InputTarget.INLINE_AI_RENAME -> aiPanel.handleEnterKeyForTarget(target)
             InputTarget.INLINE_NOTEBOOK -> notebookHelper.sendMessage()
+            InputTarget.INLINE_BROWSER -> browserPanel.submitSearchOrUrl()
+            InputTarget.INLINE_BROWSER_WEB -> browserPanel.handleWebEnterKey()
             InputTarget.HOST_APP -> Unit
         }
     }
@@ -336,10 +366,37 @@ class KeyboardFeaturePanels(
         lastHubSignature = null
     }
 
+    fun isFeatureCurrentlyActive(featureId: String): Boolean {
+        val activeTop = host.getActiveTopPanel()
+        val activeLower = host.getActiveLowerPanel()
+        return when (featureId) {
+            "number_row" -> host.isShowNumberRow()
+            "pin_keyboard" -> host.isKeyboardPinned()
+            "mode" -> KeyboardPrefs.getKeyboardMode(context) != KeyboardPrefs.MODE_STANDARD || activeLower == PanelMode.MODE
+            "vi_en" -> activeLower == PanelMode.LANGUAGE
+            "emoji" -> activeLower == PanelMode.EMOJI
+            "clipboard" -> activeLower == PanelMode.CLIPBOARD
+            "text_edit" -> activeLower == PanelMode.TEXT_EDIT
+            "sound_haptic" -> activeLower == PanelMode.SOUND_HAPTIC
+            "font_size" -> activeLower == PanelMode.FONT_SIZE
+            "resize" -> activeLower == PanelMode.RESIZE
+            "translate" -> activeTop == PanelMode.TRANSLATE
+            "ai" -> activeTop == PanelMode.AI_CHAT
+            "notebook" -> activeTop == PanelMode.NOTEBOOK
+            "browser" -> activeTop == PanelMode.BROWSER
+            "touch_copy" -> TouchCopyAccessibilityService.isPickModeActive ||
+                TouchCopyAccessibilityService.instance?.activeResultOverlay != null
+            else -> false
+        }
+    }
+
     fun triggerFeatureAction(featureId: String) {
+        val activeTop = host.getActiveTopPanel()
+        val activeLower = host.getActiveLowerPanel()
         when (featureId) {
-            "resize" -> host.onOpenPanel(PanelMode.RESIZE)
-            "mode" -> host.onOpenPanel(PanelMode.MODE)
+            "resize" -> if (activeLower == PanelMode.RESIZE) host.onCloseLowerPanel() else host.onOpenPanel(PanelMode.RESIZE)
+            "mode" -> if (activeLower == PanelMode.MODE) host.onCloseLowerPanel() else host.onOpenPanel(PanelMode.MODE)
+            "vi_en" -> if (activeLower == PanelMode.LANGUAGE) host.onCloseLowerPanel() else host.onOpenPanel(PanelMode.LANGUAGE)
             "pin_keyboard" -> {
                 host.onTogglePinKeyboard()
                 refreshHubStates()
@@ -348,10 +405,15 @@ class KeyboardFeaturePanels(
                 host.onToggleNumberRow()
                 refreshHubStates()
             }
-            "emoji" -> host.onOpenPanel(PanelMode.EMOJI)
-            "clipboard" -> host.onOpenPanel(PanelMode.CLIPBOARD)
+            "emoji" -> if (activeLower == PanelMode.EMOJI) host.onCloseLowerPanel() else host.onOpenPanel(PanelMode.EMOJI)
+            "clipboard" -> if (activeLower == PanelMode.CLIPBOARD) host.onCloseLowerPanel() else host.onOpenPanel(PanelMode.CLIPBOARD)
             "touch_copy" -> {
-                if (TouchCopyAccessibilityService.isServiceEnabled(context)) {
+                if (TouchCopyAccessibilityService.isPickModeActive ||
+                    TouchCopyAccessibilityService.instance?.activeResultOverlay != null
+                ) {
+                    TouchCopyAccessibilityService.instance?.cancelAndClearUi()
+                    refreshHubStates()
+                } else if (TouchCopyAccessibilityService.isServiceEnabled(context)) {
                     host.onCloseLowerPanel()
                     host.onDismissKeyboardForScreenTool()
                     mainHandler.postDelayed({
@@ -361,14 +423,15 @@ class KeyboardFeaturePanels(
                     TouchCopyAccessibilityService.openPermissionGuide(context)
                 }
             }
-            "text_edit" -> host.onOpenPanel(PanelMode.TEXT_EDIT)
-            "translate" -> host.onOpenPanel(PanelMode.TRANSLATE)
-            "ai" -> host.onOpenPanel(PanelMode.AI_CHAT)
-            "notebook" -> host.onOpenPanel(PanelMode.NOTEBOOK)
+            "text_edit" -> if (activeLower == PanelMode.TEXT_EDIT) host.onCloseLowerPanel() else host.onOpenPanel(PanelMode.TEXT_EDIT)
+            "translate" -> if (activeTop == PanelMode.TRANSLATE) host.onCloseTopPanel() else host.onOpenPanel(PanelMode.TRANSLATE)
+            "ai" -> if (activeTop == PanelMode.AI_CHAT) host.onCloseTopPanel() else host.onOpenPanel(PanelMode.AI_CHAT)
+            "notebook" -> if (activeTop == PanelMode.NOTEBOOK) host.onCloseTopPanel() else host.onOpenPanel(PanelMode.NOTEBOOK)
+            "browser" -> if (activeTop == PanelMode.BROWSER) host.onCloseTopPanel() else host.onOpenPanel(PanelMode.BROWSER)
             "theme" -> host.onOpenDestination("theme")
             "font" -> host.onOpenDestination("font")
-            "font_size" -> host.onOpenPanel(PanelMode.FONT_SIZE)
-            "sound_haptic" -> host.onOpenPanel(PanelMode.SOUND_HAPTIC)
+            "font_size" -> if (activeLower == PanelMode.FONT_SIZE) host.onCloseLowerPanel() else host.onOpenPanel(PanelMode.FONT_SIZE)
+            "sound_haptic" -> if (activeLower == PanelMode.SOUND_HAPTIC) host.onCloseLowerPanel() else host.onOpenPanel(PanelMode.SOUND_HAPTIC)
             "settings" -> host.onOpenDestination("settings")
         }
     }
@@ -454,18 +517,8 @@ class KeyboardFeaturePanels(
         } else {
             iconView?.alpha = 1f
             labelTv?.alpha = 1f
-            val isActive = when (featureId) {
-                "number_row" -> host.isShowNumberRow()
-                "vi_en" -> host.isVietnameseMode()
-                "mode" -> KeyboardPrefs.getKeyboardMode(context) != KeyboardPrefs.MODE_STANDARD
-                "pin_keyboard" -> host.isKeyboardPinned()
-                else -> false
-            }
-            val iconType = if (featureId == "vi_en") {
-                GboardIcons.Type.LANGUAGE
-            } else {
-                descriptorFor(featureId)?.iconType ?: GboardIcons.Type.SETTINGS
-            }
+            val isActive = isFeatureCurrentlyActive(featureId)
+            val iconType = descriptorFor(featureId)?.iconType ?: GboardIcons.Type.SETTINGS
             if (iconCard != null && iconView != null) {
                 applyHubCardStyle(iconCard, iconView, iconType, isActive)
             }
@@ -524,23 +577,14 @@ class KeyboardFeaturePanels(
         val prevScrollY = hubScrollView?.scrollY ?: 0
         grid.removeAllViews()
         hubVisibleTiles.clear()
-        hubNumberRowCard = null
-        hubNumberRowIcon = null
-        hubNumberRowLabel = null
-        hubViEnCard = null
-        hubViEnIcon = null
-        hubViEnLabel = null
-        hubModeCard = null
-        hubModeIcon = null
-        hubPinCard = null
-        hubPinIcon = null
+        hubTileRefs.clear()
 
         val pinnedIds = buildSet {
             addAll(pinnedList)
             if (rightPin.isNotEmpty()) add(rightPin)
         }
         val visibleIds = orderedIds.filter { id ->
-            id !in pinnedIds && (id == "vi_en" || descriptorFor(id) != null)
+            id !in pinnedIds && descriptorFor(id) != null
         }
 
         val rowsNeeded = ((visibleIds.size + 3) / 4).coerceAtLeast(1)
@@ -550,54 +594,23 @@ class KeyboardFeaturePanels(
         val cellMarginV = dp(5)
 
         for (id in visibleIds) {
-            val label = if (id == "vi_en") {
-                if (host.isVietnameseMode()) "Tiếng Việt" else "English"
-            } else {
-                descriptorFor(id)?.hubLabel ?: id
-            }
-            val iconType = if (id == "vi_en") {
-                GboardIcons.Type.LANGUAGE
-            } else {
-                descriptorFor(id)?.iconType ?: GboardIcons.Type.SETTINGS
-            }
+            val desc = descriptorFor(id) ?: continue
+            val label = desc.hubLabel
+            val iconType = desc.iconType
 
             val created = createHubTile(
                 label = label,
                 iconType = iconType,
                 draggableFeatureId = id
             ) {
-                if (id == "vi_en") {
-                    host.onToggleViEn()
-                    refreshHubStates()
-                } else {
-                    triggerFeatureAction(id)
-                }
+                triggerFeatureAction(id)
             }
             val tile = created.first
             val iconCard = created.second
             val iconView = created.third
             val labelTv = tile.getChildAt(1) as? TextView
 
-            when (id) {
-                "number_row" -> {
-                    hubNumberRowCard = iconCard
-                    hubNumberRowIcon = iconView
-                    hubNumberRowLabel = labelTv
-                }
-                "vi_en" -> {
-                    hubViEnCard = iconCard
-                    hubViEnIcon = iconView
-                    hubViEnLabel = labelTv
-                }
-                "mode" -> {
-                    hubModeCard = iconCard
-                    hubModeIcon = iconView
-                }
-                "pin_keyboard" -> {
-                    hubPinCard = iconCard
-                    hubPinIcon = iconView
-                }
-            }
+            hubTileRefs[id] = HubTileRef(iconCard, iconView, labelTv, iconType)
             hubVisibleTiles[id] = tile
 
             val lp = GridLayout.LayoutParams().apply {
@@ -778,41 +791,9 @@ class KeyboardFeaturePanels(
 
     fun refreshHubStates() {
         rebuildHubGrid()
-        val pinnedIds = buildSet {
-            addAll(KeyboardPrefs.getToolbarItems(context))
-            val rightPin = KeyboardPrefs.getRightQuickPinItem(context)
-            if (rightPin.isNotEmpty()) add(rightPin)
-        }
-
-        val numOn = host.isShowNumberRow()
-        val numPinned = "number_row" in pinnedIds
-        val numCard = hubNumberRowCard
-        val numIcon = hubNumberRowIcon
-        if (numCard != null && numIcon != null) {
-            applyHubCardStyle(numCard, numIcon, GboardIcons.Type.NUMBER_ROW, isActive = numOn || numPinned)
-        }
-        hubNumberRowLabel?.text = "Hàng số"
-
-        val viOn = host.isVietnameseMode()
-        hubViEnLabel?.text = if (viOn) "Tiếng Việt" else "English"
-        val viCard = hubViEnCard
-        val viIcon = hubViEnIcon
-        if (viCard != null && viIcon != null) {
-            applyHubCardStyle(viCard, viIcon, GboardIcons.Type.LANGUAGE, isActive = viOn)
-        }
-
-        val modeActive = KeyboardPrefs.getKeyboardMode(context) != KeyboardPrefs.MODE_STANDARD || "mode" in pinnedIds
-        val modeCard = hubModeCard
-        val modeIcon = hubModeIcon
-        if (modeCard != null && modeIcon != null) {
-            applyHubCardStyle(modeCard, modeIcon, GboardIcons.Type.KEYBOARD, isActive = modeActive)
-        }
-
-        val pinActive = host.isKeyboardPinned()
-        val pinCard = hubPinCard
-        val pinIcon = hubPinIcon
-        if (pinCard != null && pinIcon != null) {
-            applyHubCardStyle(pinCard, pinIcon, GboardIcons.Type.PIN, isActive = pinActive)
+        for ((featureId, ref) in hubTileRefs) {
+            val isActive = isFeatureCurrentlyActive(featureId)
+            applyHubCardStyle(ref.iconCard, ref.iconView, ref.iconType, isActive = isActive)
         }
     }
 
@@ -1062,7 +1043,7 @@ class KeyboardFeaturePanels(
                 setPadding(0, dp(4), dp(8), dp(4))
                 setOnClickListener {
                     host.onCommitToHost(item.text)
-                    host.onCloseLowerPanel()
+                    host.onCompleteLowerPanelAction()
                 }
             }
             row.addView(tvText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -1527,7 +1508,7 @@ class KeyboardFeaturePanels(
                         KeyboardPrefs.setKeyboardMode(context, modeId)
                         refreshModeState()
                         host.onKeyboardModeChanged(modeId)
-                        host.onCloseLowerPanel()
+                        host.onCompleteLowerPanelAction()
                     }
                 }
                 modeOptionRefs.add(ModeOptionRefs(modeId, card, iconRef, labelRef))
@@ -1617,6 +1598,161 @@ class KeyboardFeaturePanels(
             val sel = side == "right"
             btn.background = GboardStyle.stateRounded(if (sel) palette.bgPill else palette.bgTile, palette.bgTilePressed, dp(16))
             btn.setTextColor(if (sel) palette.fgPill else palette.textPrimary)
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 4E. Inline Language Picker Panel (Tiếng Việt / English)
+    // ------------------------------------------------------------------------
+
+    fun buildLanguagePanel(): LinearLayout {
+        languageOptionRefs.clear()
+        val panel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(if (palette.hasBackgroundImage) Color.TRANSPARENT else palette.bgCanvas)
+            setPadding(dp(12), dp(12), dp(12), dp(18))
+        }
+
+        val optionsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val languages = listOf(
+            Triple(true, "VN", "Tiếng Việt" to "Gõ Telex có dấu"),
+            Triple(false, "EN", "English" to "Bàn phím QWERTY")
+        )
+
+        for ((index, entry) in languages.withIndex()) {
+            val isVi = entry.first
+            val code = entry.second
+            val title = entry.third.first
+            val subtitle = entry.third.second
+
+            lateinit var codeBadgeRef: TextView
+            lateinit var titleRef: TextView
+            lateinit var subtitleRef: TextView
+            lateinit var checkRef: ImageView
+
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                contentDescription = title
+                isClickable = true
+                isFocusable = true
+
+                val topRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                codeBadgeRef = TextView(context).apply {
+                    text = code
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    setTypeface(typeface, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(3), dp(8), dp(3))
+                }
+                topRow.addView(codeBadgeRef, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ))
+                topRow.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+                checkRef = ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                }
+                topRow.addView(checkRef, LinearLayout.LayoutParams(dp(20), dp(20)))
+                addView(topRow, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) })
+
+                titleRef = TextView(context).apply {
+                    text = title
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                    setTypeface(typeface, Typeface.BOLD)
+                    includeFontPadding = false
+                    maxLines = 1
+                }
+                addView(titleRef, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(4) })
+
+                subtitleRef = TextView(context).apply {
+                    text = subtitle
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    includeFontPadding = false
+                    maxLines = 2
+                }
+                addView(subtitleRef, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ))
+
+                setOnClickListener {
+                    KeyboardFeedbackManager.playKeyFeedback(context, it)
+                    host.onSetVietnameseMode(isVi)
+                    refreshLanguageState()
+                    refreshHubStates()
+                    host.onCompleteLowerPanelAction()
+                }
+            }
+
+            languageOptionRefs.add(
+                LanguageOptionRefs(
+                    isVietnamese = isVi,
+                    card = card,
+                    codeBadge = codeBadgeRef,
+                    title = titleRef,
+                    subtitle = subtitleRef,
+                    checkIcon = checkRef
+                )
+            )
+            optionsRow.addView(card, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (index == 0) marginEnd = dp(10)
+            })
+        }
+
+        panel.addView(optionsRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+
+        refreshLanguageState()
+        return panel
+    }
+
+    fun refreshLanguageState() {
+        val currentIsVi = host.isVietnameseMode()
+        for (ref in languageOptionRefs) {
+            val active = ref.isVietnamese == currentIsVi
+            val fill = if (active) palette.bgPill else palette.bgTile
+            val pressed = if (active) palette.bgPillPressed else palette.bgTilePressed
+            val fg = if (active) palette.fgPill else palette.textPrimary
+            val subFg = if (active) palette.fgPill else palette.textSecondary
+            val stroke = if (active) palette.accentSoft else palette.borderSubtle
+            val strokePx = if (active) dp(2) else dp(1)
+
+            ref.card.background = GboardStyle.stateRounded(fill, pressed, dp(16), stroke, strokePx)
+            ref.title.setTextColor(fg)
+            ref.subtitle.setTextColor(subFg)
+            ref.subtitle.alpha = if (active) 0.88f else 1f
+            ref.codeBadge.setTextColor(if (active) palette.bgPill else palette.textPrimary)
+            ref.codeBadge.background = GboardStyle.rounded(
+                if (active) palette.fgPill else palette.bgCanvas,
+                dp(8),
+                if (active) 0 else palette.borderSubtle,
+                if (active) 0 else dp(1)
+            )
+            if (active) {
+                ref.checkIcon.visibility = View.VISIBLE
+                ref.checkIcon.setImageDrawable(GboardIcons.drawable(GboardIcons.Type.CHECK, fg, dp(18)))
+            } else {
+                ref.checkIcon.visibility = View.INVISIBLE
+                ref.checkIcon.setImageDrawable(null)
+            }
         }
     }
 
@@ -2166,6 +2302,8 @@ class KeyboardFeaturePanels(
 
     fun buildNotebookPanel(): LinearLayout = notebookHelper.buildPanel()
 
+    fun buildBrowserPanel(): LinearLayout = browserPanel.buildPanel()
+
     fun refreshAiState() {
         aiPanel.refreshState()
     }
@@ -2176,6 +2314,22 @@ class KeyboardFeaturePanels(
 
     fun refreshNotebookState() {
         notebookHelper.refreshUi()
+    }
+
+    fun onBrowserPanelOpened() {
+        browserPanel.onPanelOpened()
+    }
+
+    fun onBrowserPanelClosed() {
+        browserPanel.onPanelClosedOrHidden()
+    }
+
+    fun refreshBrowserState() {
+        browserPanel.refreshState()
+    }
+
+    fun destroyBrowserPanel() {
+        browserPanel.destroy()
     }
 
     fun stopInlineCursorBlink() {
@@ -2233,6 +2387,7 @@ class KeyboardFeaturePanels(
             focused = inlineTarget == InputTarget.INLINE_NOTEBOOK,
             caretVisible = isCaretVisible
         )
+        browserPanel.renderInlineTexts(inlineTarget, isCaretVisible)
     }
 
     private fun createPillChip(label: String, bgColor: Int, fgColor: Int, onClick: () -> Unit): Button {

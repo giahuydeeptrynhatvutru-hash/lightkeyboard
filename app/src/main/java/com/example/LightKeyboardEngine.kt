@@ -82,6 +82,7 @@ class LightKeyboardEngine(
     private var currentPage = KeyboardPage.ABC
     private var activeTopPanel = KeyboardFeaturePanels.PanelMode.NONE
     private var activeLowerPanel = KeyboardFeaturePanels.PanelMode.NONE
+    private var lowerPanelReturnToHub = false
     internal var activePanel = KeyboardFeaturePanels.PanelMode.NONE
         private set
     private var inputTarget = KeyboardFeaturePanels.InputTarget.HOST_APP
@@ -157,11 +158,13 @@ class LightKeyboardEngine(
     internal lateinit var soundHapticPanel: LinearLayout
     internal lateinit var fontSizePanel: LinearLayout
     internal lateinit var modePanel: LinearLayout
+    internal lateinit var languagePanel: LinearLayout
     internal lateinit var translateLangPickerPanel: FrameLayout
     internal lateinit var resizeOverlayView: FrameLayout
     internal lateinit var translatePanel: LinearLayout
     internal lateinit var aiPanel: LinearLayout
     internal lateinit var notebookPanel: LinearLayout
+    internal lateinit var browserPanel: LinearLayout
 
     // Optional overlay scratch bar (shown ONLY in pinned overlay mode when user types with no top panel open)
     private var overlayScratchBar: LinearLayout? = null
@@ -277,6 +280,7 @@ class LightKeyboardEngine(
         mainHandler.removeCallbacksAndMessages(null)
         if (::featurePanels.isInitialized) {
             featurePanels.stopInlineCursorBlink()
+            featurePanels.destroyBrowserPanel()
         }
         if (::clipboardManager.isInitialized) {
             try {
@@ -343,6 +347,7 @@ class LightKeyboardEngine(
         translatePanel = featurePanels.buildTranslatePanel().apply { visibility = View.GONE }
         aiPanel = featurePanels.buildAiPanel().apply { visibility = View.GONE }
         notebookPanel = featurePanels.buildNotebookPanel().apply { visibility = View.GONE }
+        browserPanel = featurePanels.buildBrowserPanel().apply { visibility = View.GONE }
         val topBottomLp = {
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -353,6 +358,7 @@ class LightKeyboardEngine(
         topPanelSlot.addView(translatePanel, topBottomLp())
         topPanelSlot.addView(aiPanel, topBottomLp())
         topPanelSlot.addView(notebookPanel, topBottomLp())
+        topPanelSlot.addView(browserPanel, topBottomLp())
         mainKeyboardColumn.addView(topPanelSlot)
 
         keyboardBodyStack = FrameLayout(context).apply {
@@ -388,6 +394,7 @@ class LightKeyboardEngine(
         soundHapticPanel = featurePanels.buildSoundHapticPanel().apply { visibility = View.GONE }
         fontSizePanel = featurePanels.buildFontSizePanel().apply { visibility = View.GONE }
         modePanel = featurePanels.buildModePanel().apply { visibility = View.GONE }
+        languagePanel = featurePanels.buildLanguagePanel().apply { visibility = View.GONE }
         translateLangPickerPanel = featurePanels.buildTranslateLangPickerPanel().apply { visibility = View.GONE }
 
         val matchParent = FrameLayout.LayoutParams(
@@ -401,6 +408,7 @@ class LightKeyboardEngine(
         lowerDeckFrame.addView(soundHapticPanel, matchParent)
         lowerDeckFrame.addView(fontSizePanel, matchParent)
         lowerDeckFrame.addView(modePanel, matchParent)
+        lowerDeckFrame.addView(languagePanel, matchParent)
         lowerDeckFrame.addView(translateLangPickerPanel, matchParent)
 
         keyboardBodyColumn.addView(
@@ -680,8 +688,10 @@ class LightKeyboardEngine(
         if (activeLowerPanel == KeyboardFeaturePanels.PanelMode.SOUND_HAPTIC) featurePanels.refreshSoundHapticState()
         if (activeLowerPanel == KeyboardFeaturePanels.PanelMode.FONT_SIZE) featurePanels.refreshFontSizeState()
         if (activeLowerPanel == KeyboardFeaturePanels.PanelMode.MODE) featurePanels.refreshModeState()
+        if (activeLowerPanel == KeyboardFeaturePanels.PanelMode.LANGUAGE) featurePanels.refreshLanguageState()
         if (activeTopPanel == KeyboardFeaturePanels.PanelMode.AI_CHAT) featurePanels.refreshAiState()
         if (activeTopPanel == KeyboardFeaturePanels.PanelMode.NOTEBOOK) featurePanels.refreshNotebookState()
+        if (activeTopPanel == KeyboardFeaturePanels.PanelMode.BROWSER) featurePanels.refreshBrowserState()
         refreshAutoCapitalizeState()
         updateSuggestionsStrip()
         refreshOverlayScratchBar()
@@ -730,12 +740,14 @@ class LightKeyboardEngine(
         manualShiftOverride = false
         activeTopPanel = KeyboardFeaturePanels.PanelMode.NONE
         activeLowerPanel = KeyboardFeaturePanels.PanelMode.NONE
+        lowerPanelReturnToHub = false
         syncActivePanelField()
         inputTarget = KeyboardFeaturePanels.InputTarget.HOST_APP
         currentPage = defaultPage
         if (::featurePanels.isInitialized) {
             featurePanels.resetAiTransientState()
             featurePanels.resetTranslateTransientState()
+            featurePanels.onBrowserPanelClosed()
         }
         if (isInputViewBuilt && ::rootContainer.isInitialized) {
             showKeyboardPage(defaultPage)
@@ -1001,6 +1013,7 @@ class LightKeyboardEngine(
             KeyboardFeaturePanels.PanelMode.SOUND_HAPTIC -> "Âm thanh & Rung"
             KeyboardFeaturePanels.PanelMode.FONT_SIZE -> "Cỡ chữ"
             KeyboardFeaturePanels.PanelMode.MODE -> "Chế độ bàn phím"
+            KeyboardFeaturePanels.PanelMode.LANGUAGE -> "Ngôn ngữ"
             KeyboardFeaturePanels.PanelMode.EMOJI -> "Emoji"
             KeyboardFeaturePanels.PanelMode.CLIPBOARD -> "Bộ nhớ tạm"
             KeyboardFeaturePanels.PanelMode.TEXT_EDIT -> "Chỉnh sửa văn bản"
@@ -1388,12 +1401,14 @@ class LightKeyboardEngine(
             "sound_haptic" -> activeLowerPanel == KeyboardFeaturePanels.PanelMode.SOUND_HAPTIC
             "font_size" -> activeLowerPanel == KeyboardFeaturePanels.PanelMode.FONT_SIZE
             "mode" -> activeLowerPanel == KeyboardFeaturePanels.PanelMode.MODE || keyboardMode != KeyboardPrefs.MODE_STANDARD
+            "vi_en" -> activeLowerPanel == KeyboardFeaturePanels.PanelMode.LANGUAGE
             "resize" -> activeLowerPanel == KeyboardFeaturePanels.PanelMode.RESIZE
             "pin_keyboard" -> isKeyboardPinned()
             "number_row" -> showNumberRow
             "translate" -> activeTopPanel == KeyboardFeaturePanels.PanelMode.TRANSLATE
             "ai" -> activeTopPanel == KeyboardFeaturePanels.PanelMode.AI_CHAT
             "notebook" -> activeTopPanel == KeyboardFeaturePanels.PanelMode.NOTEBOOK
+            "browser" -> activeTopPanel == KeyboardFeaturePanels.PanelMode.BROWSER
             else -> false
         }
     }
@@ -1403,6 +1418,7 @@ class LightKeyboardEngine(
             "translate" -> activeTopPanel == KeyboardFeaturePanels.PanelMode.TRANSLATE
             "ai" -> activeTopPanel == KeyboardFeaturePanels.PanelMode.AI_CHAT
             "notebook" -> activeTopPanel == KeyboardFeaturePanels.PanelMode.NOTEBOOK
+            "browser" -> activeTopPanel == KeyboardFeaturePanels.PanelMode.BROWSER
             else -> false
         }
         val currentSameLower = when (featureId) {
@@ -1413,6 +1429,7 @@ class LightKeyboardEngine(
             "sound_haptic" -> activeLowerPanel == KeyboardFeaturePanels.PanelMode.SOUND_HAPTIC
             "font_size" -> activeLowerPanel == KeyboardFeaturePanels.PanelMode.FONT_SIZE
             "mode" -> activeLowerPanel == KeyboardFeaturePanels.PanelMode.MODE
+            "vi_en" -> activeLowerPanel == KeyboardFeaturePanels.PanelMode.LANGUAGE
             else -> false
         }
         when {
@@ -2812,6 +2829,13 @@ class LightKeyboardEngine(
             KeyboardFeaturePanels.PanelMode.TRANSLATE -> KeyboardFeaturePanels.InputTarget.INLINE_TRANSLATE
             KeyboardFeaturePanels.PanelMode.AI_CHAT -> KeyboardFeaturePanels.InputTarget.INLINE_AI
             KeyboardFeaturePanels.PanelMode.NOTEBOOK -> KeyboardFeaturePanels.InputTarget.INLINE_NOTEBOOK
+            KeyboardFeaturePanels.PanelMode.BROWSER -> {
+                if (featurePanels.browserPanel.currentSubView == KeyboardBrowserPanel.SubView.SEARCH_HOME) {
+                    KeyboardFeaturePanels.InputTarget.INLINE_BROWSER
+                } else {
+                    KeyboardFeaturePanels.InputTarget.HOST_APP
+                }
+            }
             else -> KeyboardFeaturePanels.InputTarget.HOST_APP
         }
     }
@@ -2819,7 +2843,8 @@ class LightKeyboardEngine(
     private fun isTopPanelMode(mode: KeyboardFeaturePanels.PanelMode): Boolean {
         return mode == KeyboardFeaturePanels.PanelMode.TRANSLATE ||
             mode == KeyboardFeaturePanels.PanelMode.AI_CHAT ||
-            mode == KeyboardFeaturePanels.PanelMode.NOTEBOOK
+            mode == KeyboardFeaturePanels.PanelMode.NOTEBOOK ||
+            mode == KeyboardFeaturePanels.PanelMode.BROWSER
     }
 
     private fun applyPanelVisibility() {
@@ -2853,6 +2878,10 @@ class LightKeyboardEngine(
             if (activeTopPanel == KeyboardFeaturePanels.PanelMode.AI_CHAT) View.VISIBLE else View.GONE
         notebookPanel.visibility =
             if (activeTopPanel == KeyboardFeaturePanels.PanelMode.NOTEBOOK) View.VISIBLE else View.GONE
+        if (::browserPanel.isInitialized) {
+            browserPanel.visibility =
+                if (activeTopPanel == KeyboardFeaturePanels.PanelMode.BROWSER) View.VISIBLE else View.GONE
+        }
         resizeOverlayView.visibility =
             if (isResize) View.VISIBLE else View.GONE
 
@@ -2866,6 +2895,7 @@ class LightKeyboardEngine(
             activeLowerPanel == KeyboardFeaturePanels.PanelMode.SOUND_HAPTIC ||
             activeLowerPanel == KeyboardFeaturePanels.PanelMode.FONT_SIZE ||
             activeLowerPanel == KeyboardFeaturePanels.PanelMode.MODE ||
+            activeLowerPanel == KeyboardFeaturePanels.PanelMode.LANGUAGE ||
             showTranslateLangPicker
 
         keyboardDeckContainer.visibility = if (showLowerReplacement) View.GONE else View.VISIBLE
@@ -2888,6 +2918,10 @@ class LightKeyboardEngine(
         if (::modePanel.isInitialized) {
             modePanel.visibility =
                 if (activeLowerPanel == KeyboardFeaturePanels.PanelMode.MODE) View.VISIBLE else View.GONE
+        }
+        if (::languagePanel.isInitialized) {
+            languagePanel.visibility =
+                if (activeLowerPanel == KeyboardFeaturePanels.PanelMode.LANGUAGE) View.VISIBLE else View.GONE
         }
         if (::translateLangPickerPanel.isInitialized) {
             translateLangPickerPanel.visibility =
@@ -2916,8 +2950,10 @@ class LightKeyboardEngine(
         if (activeLowerPanel == KeyboardFeaturePanels.PanelMode.MODE) {
             featurePanels.refreshModeState()
         }
+        if (activeLowerPanel == KeyboardFeaturePanels.PanelMode.LANGUAGE) {
+            featurePanels.refreshLanguageState()
+        }
         if (activeLowerPanel == KeyboardFeaturePanels.PanelMode.HUB_GRID) {
-            featurePanels.resetHubScroll()
             featurePanels.refreshHubStates()
         }
         if (activeTopPanel == KeyboardFeaturePanels.PanelMode.AI_CHAT) {
@@ -2926,6 +2962,9 @@ class LightKeyboardEngine(
         if (activeTopPanel == KeyboardFeaturePanels.PanelMode.NOTEBOOK) {
             featurePanels.refreshNotebookState()
         }
+        if (activeTopPanel == KeyboardFeaturePanels.PanelMode.BROWSER) {
+            featurePanels.refreshBrowserState()
+        }
         updateToolbarIndicators()
         featurePanels.refreshInlineDisplays(inputTarget)
         refreshOverlayScratchBar()
@@ -2933,7 +2972,13 @@ class LightKeyboardEngine(
 
     override fun onCloseLowerPanel() {
         val prevLower = activeLowerPanel
-        activeLowerPanel = KeyboardFeaturePanels.PanelMode.NONE
+        val returnToHub = lowerPanelReturnToHub && prevLower != KeyboardFeaturePanels.PanelMode.HUB_GRID
+        lowerPanelReturnToHub = false
+        activeLowerPanel = if (returnToHub) {
+            KeyboardFeaturePanels.PanelMode.HUB_GRID
+        } else {
+            KeyboardFeaturePanels.PanelMode.NONE
+        }
         if (prevLower == KeyboardFeaturePanels.PanelMode.FONT_SIZE) {
             themeSignature = KeyboardPrefs.getThemeSignature(context)
         }
@@ -2942,6 +2987,11 @@ class LightKeyboardEngine(
             inputTarget = defaultInputTargetForTopPanel(activeTopPanel)
         }
         applyPanelVisibility()
+    }
+
+    override fun onCompleteLowerPanelAction() {
+        lowerPanelReturnToHub = false
+        onCloseLowerPanel()
     }
 
     override fun onCloseTopPanel() {
@@ -2955,6 +3005,8 @@ class LightKeyboardEngine(
             featurePanels.resetAiTransientState()
         } else if (prevTop == KeyboardFeaturePanels.PanelMode.TRANSLATE) {
             featurePanels.resetTranslateTransientState()
+        } else if (prevTop == KeyboardFeaturePanels.PanelMode.BROWSER) {
+            featurePanels.onBrowserPanelClosed()
         }
         syncActivePanelField()
         inputTarget = KeyboardFeaturePanels.InputTarget.HOST_APP
@@ -2976,20 +3028,29 @@ class LightKeyboardEngine(
         if (mode == KeyboardFeaturePanels.PanelMode.NONE) {
             activeTopPanel = KeyboardFeaturePanels.PanelMode.NONE
             activeLowerPanel = KeyboardFeaturePanels.PanelMode.NONE
+            lowerPanelReturnToHub = false
             if (prevTop == KeyboardFeaturePanels.PanelMode.AI_CHAT) featurePanels.resetAiTransientState()
             if (prevTop == KeyboardFeaturePanels.PanelMode.TRANSLATE) featurePanels.resetTranslateTransientState()
+            if (prevTop == KeyboardFeaturePanels.PanelMode.BROWSER) featurePanels.onBrowserPanelClosed()
             inputTarget = KeyboardFeaturePanels.InputTarget.HOST_APP
         } else if (isTopPanelMode(mode)) {
             activeTopPanel = mode
             activeLowerPanel = KeyboardFeaturePanels.PanelMode.NONE
+            lowerPanelReturnToHub = false
             if (prevTop == KeyboardFeaturePanels.PanelMode.AI_CHAT && mode != KeyboardFeaturePanels.PanelMode.AI_CHAT) {
                 featurePanels.resetAiTransientState()
             }
             if (prevTop == KeyboardFeaturePanels.PanelMode.TRANSLATE && mode != KeyboardFeaturePanels.PanelMode.TRANSLATE) {
                 featurePanels.resetTranslateTransientState()
             }
+            if (prevTop == KeyboardFeaturePanels.PanelMode.BROWSER && mode != KeyboardFeaturePanels.PanelMode.BROWSER) {
+                featurePanels.onBrowserPanelClosed()
+            }
             if (mode == KeyboardFeaturePanels.PanelMode.TRANSLATE && prevTop != KeyboardFeaturePanels.PanelMode.TRANSLATE) {
                 featurePanels.onTranslatePanelOpened()
+            }
+            if (mode == KeyboardFeaturePanels.PanelMode.BROWSER && prevTop != KeyboardFeaturePanels.PanelMode.BROWSER) {
+                featurePanels.onBrowserPanelOpened()
             }
             inputTarget = defaultInputTargetForTopPanel(mode)
         } else {
@@ -2997,11 +3058,22 @@ class LightKeyboardEngine(
                 (mode == KeyboardFeaturePanels.PanelMode.CLIPBOARD ||
                     mode == KeyboardFeaturePanels.PanelMode.EMOJI ||
                     mode == KeyboardFeaturePanels.PanelMode.TEXT_EDIT ||
+                    mode == KeyboardFeaturePanels.PanelMode.LANGUAGE ||
                     mode == KeyboardFeaturePanels.PanelMode.HUB_GRID)
             if (!keepTopOpen && activeTopPanel != KeyboardFeaturePanels.PanelMode.NONE) {
                 if (prevTop == KeyboardFeaturePanels.PanelMode.AI_CHAT) featurePanels.resetAiTransientState()
                 if (prevTop == KeyboardFeaturePanels.PanelMode.TRANSLATE) featurePanels.resetTranslateTransientState()
+                if (prevTop == KeyboardFeaturePanels.PanelMode.BROWSER) featurePanels.onBrowserPanelClosed()
                 activeTopPanel = KeyboardFeaturePanels.PanelMode.NONE
+            }
+            if (mode == KeyboardFeaturePanels.PanelMode.HUB_GRID && prevLower != KeyboardFeaturePanels.PanelMode.HUB_GRID) {
+                featurePanels.resetHubScroll()
+            }
+            lowerPanelReturnToHub = when {
+                mode == KeyboardFeaturePanels.PanelMode.HUB_GRID -> false
+                prevLower == KeyboardFeaturePanels.PanelMode.HUB_GRID -> true
+                prevLower == KeyboardFeaturePanels.PanelMode.NONE -> false
+                else -> lowerPanelReturnToHub
             }
             activeLowerPanel = mode
             inputTarget = if (keepTopOpen) {
@@ -3013,6 +3085,10 @@ class LightKeyboardEngine(
         syncActivePanelField()
         applyPanelVisibility()
     }
+
+    override fun getActiveTopPanel(): KeyboardFeaturePanels.PanelMode = activeTopPanel
+
+    override fun getActiveLowerPanel(): KeyboardFeaturePanels.PanelMode = activeLowerPanel
 
     override fun onSetInputTarget(target: KeyboardFeaturePanels.InputTarget) {
         clearActiveTouches()
@@ -3033,9 +3109,14 @@ class LightKeyboardEngine(
     override fun isShowNumberRow(): Boolean = showNumberRow
 
     override fun onToggleViEn() {
+        onSetVietnameseMode(!isVietnameseMode)
+    }
+
+    override fun onSetVietnameseMode(enabled: Boolean) {
+        if (isVietnameseMode == enabled) return
         finishCurrentComposing()
         cachedEnWord = ""
-        isVietnameseMode = !isVietnameseMode
+        isVietnameseMode = enabled
         KeyboardPrefs.setVietnameseEnabled(context, isVietnameseMode)
         updateToolbarIndicators()
         updateSuggestionsStrip()
@@ -3505,13 +3586,7 @@ class LightKeyboardEngine(
 
     override fun onTogglePinKeyboard() {
         val nextPinned = !KeyboardPrefs.isKeyboardPinned(context)
-        if (nextPinned && !PinnedKeyboardOverlayService.canDrawOverlays(context)) {
-            KeyboardPrefs.setKeyboardPinned(context, true)
-            context.startActivity(Intent(context, OverlayPermissionActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-                putExtra(OverlayPermissionActivity.EXTRA_ACTION, OverlayPermissionActivity.ACTION_SHOW_PINNED)
-            })
-        } else if (nextPinned) {
+        if (nextPinned) {
             KeyboardPrefs.setKeyboardPinned(context, true)
             KeyboardQuickTileService.requestTileUpdate(context)
             Toast.makeText(
@@ -3519,7 +3594,14 @@ class LightKeyboardEngine(
                 "Đã ghim bàn phím — sẽ luôn hiện trên màn hình cho tới khi bỏ ghim",
                 Toast.LENGTH_SHORT
             ).show()
+            if (!bridge.isOverlayMode &&
+                bridge.currentEditorInfo()?.packageName == context.packageName &&
+                QuickShowImeActivity.isHostActive()
+            ) {
+                QuickShowImeActivity.handoffToMessengerAfterPin()
+            }
         } else {
+            KeyboardService.cancelPendingPinnedShow()
             PinnedKeyboardOverlayService.hideOverlay(context)
             Toast.makeText(context, "Đã bỏ ghim bàn phím", Toast.LENGTH_SHORT).show()
         }
@@ -3543,6 +3625,7 @@ class LightKeyboardEngine(
             val activeChild = when (activeTopPanel) {
                 KeyboardFeaturePanels.PanelMode.AI_CHAT -> if (::aiPanel.isInitialized) aiPanel else null
                 KeyboardFeaturePanels.PanelMode.NOTEBOOK -> if (::notebookPanel.isInitialized) notebookPanel else null
+                KeyboardFeaturePanels.PanelMode.BROWSER -> if (::browserPanel.isInitialized) browserPanel else null
                 else -> null
             }
             val currentH = activeChild?.height ?: topPanelSlot.height
@@ -3569,6 +3652,7 @@ class LightKeyboardEngine(
             val activeChild = when (activeTopPanel) {
                 KeyboardFeaturePanels.PanelMode.AI_CHAT -> if (::aiPanel.isInitialized) aiPanel else null
                 KeyboardFeaturePanels.PanelMode.NOTEBOOK -> if (::notebookPanel.isInitialized) notebookPanel else null
+                KeyboardFeaturePanels.PanelMode.BROWSER -> if (::browserPanel.isInitialized) browserPanel else null
                 else -> null
             } ?: return
 

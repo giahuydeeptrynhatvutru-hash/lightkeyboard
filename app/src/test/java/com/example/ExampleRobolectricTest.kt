@@ -561,21 +561,27 @@ class ExampleRobolectricTest {
     }
     assertEquals(listOf("Ảnh", "Tệp", "Clipboard"), trayDescs)
 
-    // '+' new chat button hidden in CHAT, visible in OVERVIEW; left CHAT_MENU button switches to OVERVIEW ("Đoạn chat")
+    // '+' new chat button hidden in CHAT, visible in OVERVIEW; right CHAT_MENU button switches to OVERVIEW ("Đoạn chat"); left '<' closes Gemini
+    val btnChatMenuField = KeyboardAiPanel::class.java.getDeclaredField("btnChatMenuHeader").apply { isAccessible = true }
+    val btnChatMenu = btnChatMenuField.get(aiPanel) as android.view.View
     val btnNewChatField = KeyboardAiPanel::class.java.getDeclaredField("btnNewChatHeader").apply { isAccessible = true }
     val btnNewChat = btnNewChatField.get(aiPanel) as android.view.View
     val btnBackField = KeyboardAiPanel::class.java.getDeclaredField("btnBackHeader").apply { isAccessible = true }
     val btnBack = btnBackField.get(aiPanel) as android.view.View
     assertEquals(android.view.View.GONE, btnNewChat.visibility)
+    assertEquals(android.view.View.VISIBLE, btnChatMenu.visibility)
 
-    btnBack.performClick()
+    btnChatMenu.performClick()
     assertEquals(KeyboardAiPanel.SubView.OVERVIEW, aiPanel.currentSubView)
     assertEquals("Đoạn chat", headerTitle.text.toString())
     assertNull(headerTitle.background)
     assertEquals(android.view.View.VISIBLE, btnNewChat.visibility)
+    assertEquals(android.view.View.GONE, btnChatMenu.visibility)
 
-    // Clicking '<' in OVERVIEW returns to CHAT
+    // Clicking '<' in OVERVIEW closes Gemini top panel directly (reopening lands back in CHAT)
     btnBack.performClick()
+    assertEquals(KeyboardFeaturePanels.PanelMode.NONE, service.getActiveTopPanel())
+    service.onOpenPanel(KeyboardFeaturePanels.PanelMode.AI_CHAT)
     assertEquals(KeyboardAiPanel.SubView.CHAT, aiPanel.currentSubView)
 
     // Toolbar items are strictly icon-only (no side text labels)
@@ -1420,5 +1426,494 @@ class ExampleRobolectricTest {
     val startedSettingsIntent = org.robolectric.Shadows.shadowOf(mainAct).peekNextStartedActivity()
     assertEquals(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS, startedSettingsIntent?.action)
     actCtrl.destroy()
+  }
+
+  @Test
+  fun `pinned ime stays in real KeyboardService without flicker and pauses during touch copy`() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    KeyboardPrefs.setKeyboardPinned(ctx, false)
+
+    val imeCtrl = Robolectric.buildService(KeyboardService::class.java)
+    val ime = imeCtrl.create().get()
+    assertTrue(KeyboardService.activeInstance === ime)
+    ime.onCreateInputView()
+    ime.onStartInput(EditorInfo().apply {
+      packageName = "com.facebook.orca"
+      inputType = InputType.TYPE_NULL
+    }, false)
+    ime.onStartInputView(EditorInfo().apply {
+      packageName = "com.facebook.orca"
+      inputType = InputType.TYPE_NULL
+    }, false)
+    assertTrue(ime.isImeViewCurrentlyShown)
+
+    // 1. Toggling Pin inside KeyboardService keeps KeyboardService active with ZERO permission Activity popup or overlay start
+    ime.onTogglePinKeyboard()
+    assertTrue(KeyboardPrefs.isKeyboardPinned(ctx))
+    assertTrue(ime.isKeyboardPinned())
+    assertTrue(ime.isImeViewCurrentlyShown)
+    assertFalse(PinnedKeyboardOverlayService.isShowing)
+    assertNull(org.robolectric.Shadows.shadowOf(ime).peekNextStartedActivity())
+    assertNull(org.robolectric.Shadows.shadowOf(ime).peekNextStartedService())
+
+    // 2. When host hides IME (e.g., exiting chat), KeyboardService stays off overlay initially and schedules real IME re-show
+    ime.onWindowHidden()
+    assertFalse(ime.isImeViewCurrentlyShown)
+    assertFalse(PinnedKeyboardOverlayService.isShowing)
+    assertFalse(PinnedKeyboardOverlayService.isImeCurrentlyVisible)
+
+    // 3. Touch-to-Copy pauses pinned IME re-show while active, then resumes on dismissal
+    KeyboardService.pauseForScreenTool()
+    val isPausedMethod = KeyboardService::class.java.getDeclaredMethod("isPausedForExternalTool").apply {
+      isAccessible = true
+    }
+    assertTrue(isPausedMethod.invoke(ime) as Boolean)
+
+    KeyboardService.resumeAfterScreenTool(ctx)
+    assertFalse(isPausedMethod.invoke(ime) as Boolean)
+
+    // 4. QuickShowImeActivity stays open cleanly (never self-closes on resume)
+    val quickCtrl = Robolectric.buildActivity(QuickShowImeActivity::class.java)
+    val quickAct = quickCtrl.create().start().resume().get()
+    assertFalse(quickAct.isFinishing)
+    assertTrue(QuickShowImeActivity.isHostActive())
+    quickCtrl.destroy()
+
+    // 5. Unpin clears pinned state & cancels pending re-show
+    ime.onTogglePinKeyboard()
+    assertFalse(KeyboardPrefs.isKeyboardPinned(ctx))
+    assertEquals(0L, KeyboardService.pendingShowFromTileUntilMs)
+    imeCtrl.destroy()
+    assertNull(KeyboardService.activeInstance)
+  }
+
+  @Test
+  fun `quick settings tile always pins keyboard with pin star icon and unpins on second tap`() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    KeyboardPrefs.setKeyboardPinned(ctx, false)
+    assertNotNull(ctx.getDrawable(R.drawable.ic_qs_keyboard))
+    assertEquals("LightKeyboard", ctx.getString(R.string.qs_tile_keyboard))
+
+    val tileCtrl = Robolectric.buildService(KeyboardQuickTileService::class.java)
+    val tileSvc = tileCtrl.create().get()
+
+    tileSvc.onClick()
+    assertTrue(KeyboardPrefs.isKeyboardPinned(ctx))
+    val launchedIntent = org.robolectric.Shadows.shadowOf(ctx as android.app.Application).nextStartedActivity
+    if (launchedIntent != null) {
+      assertTrue(launchedIntent.getBooleanExtra(QuickShowImeActivity.EXTRA_PIN_MODE_LAUNCH, false))
+    }
+
+    tileSvc.onClick()
+    assertFalse(KeyboardPrefs.isKeyboardPinned(ctx))
+  }
+
+  @Test
+  fun `pinned keyboard restores immediately after touch copy scan completes without startService`() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    PinnedKeyboardOverlayHost.hide(ctx)
+    KeyboardPrefs.setKeyboardPinned(ctx, true)
+
+    val a11yCtrl = Robolectric.buildService(TouchCopyAccessibilityService::class.java)
+    val a11y = a11yCtrl.create().get()
+    a11y.javaClass.superclass!!.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(a11y)
+    assertTrue(TouchCopyAccessibilityService.instance === a11y)
+
+    // 1. Direct WindowManager host attaches cleanly via live AccessibilityService without startService()
+    assertTrue(PinnedKeyboardOverlayHost.show(ctx))
+    assertTrue(PinnedKeyboardOverlayHost.isActiveWindowAttached())
+    assertTrue(PinnedKeyboardOverlayHost.isShowing)
+    assertNull(org.robolectric.Shadows.shadowOf(a11y).peekNextStartedService())
+
+    // 2. Touch-to-Copy hides overlay while picking/showing result sheet, then restores on Copy All
+    KeyboardService.pauseForScreenTool()
+    PinnedKeyboardOverlayService.setTemporarilyHiddenForPick(ctx, true)
+    assertFalse(PinnedKeyboardOverlayHost.isShowing)
+    assertTrue(PinnedKeyboardOverlayHost.isTemporarilyHidden)
+
+    a11y.showResultOverlay("Mã xác thực 902114")
+    val refs = a11y.activeResultRefs!!
+    refs.btnCopyAll.performClick()
+    assertNull(a11y.activeResultOverlay)
+    assertTrue(PinnedKeyboardOverlayHost.isShowing)
+    assertFalse(PinnedKeyboardOverlayHost.isTemporarilyHidden)
+
+    // 3. When real KeyboardService hides for Touch-to-Copy (no pre-attached overlay), resumeAfterScreenTool
+    // restores via direct WindowManager fallback if IME does not reopen on a non-input screen.
+    PinnedKeyboardOverlayHost.hide(ctx)
+    val imeCtrl = Robolectric.buildService(KeyboardService::class.java)
+    val ime = imeCtrl.create().get()
+    ime.onCreateInputView()
+    KeyboardService.pauseForScreenTool()
+    ime.onWindowHidden()
+    assertFalse(PinnedKeyboardOverlayHost.isShowing)
+
+    KeyboardService.resumeAfterScreenTool(ctx)
+    ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+    assertTrue(PinnedKeyboardOverlayHost.isShowing)
+    assertNull(org.robolectric.Shadows.shadowOf(ime).peekNextStartedService())
+
+    PinnedKeyboardOverlayHost.hide(ctx)
+    KeyboardPrefs.setKeyboardPinned(ctx, false)
+    imeCtrl.destroy()
+    a11yCtrl.destroy()
+  }
+
+  @Test
+  fun `browser store remembers search history visited pages session state and filters ads`() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    BrowserStore.clearAllBrowserMemory(ctx)
+    BrowserStore.setRememberSessionEnabled(ctx, true)
+
+    assertEquals("https://roblox.com", BrowserStore.normalizeInputToUrl("roblox.com"))
+    assertTrue(BrowserStore.normalizeInputToUrl("code dragon soul").startsWith("https://www.google.com/search?q=code+dragon+soul"))
+    assertTrue(BrowserStore.isAdOrTrackerHost("googleads.g.doubleclick.net"))
+    assertFalse(BrowserStore.isAdOrTrackerHost("www.google.com"))
+    assertTrue(BrowserStore.isGoogleTranslateUrl(BrowserStore.toGoogleTranslateUrl("https://example.com/news")))
+
+    BrowserStore.recordSearch(ctx, "roblox wiki")
+    BrowserStore.recordSearch(ctx, "google.com")
+    assertEquals(listOf("google.com", "roblox wiki"), BrowserStore.getSearchHistory(ctx))
+    BrowserStore.removeSearchQuery(ctx, "roblox wiki")
+    assertEquals(listOf("google.com"), BrowserStore.getSearchHistory(ctx))
+
+    BrowserStore.recordVisitedPage(ctx, "https://example.com/article", "Example Article")
+    val visited = BrowserStore.getVisitedPages(ctx)
+    assertEquals(1, visited.size)
+    assertEquals("Example Article", visited[0].title)
+
+    BrowserStore.saveSessionState(ctx, "https://example.com/article", "Example Article", 420, isWebViewActive = true)
+    val session = BrowserStore.getSessionState(ctx)
+    assertTrue(session.rememberEnabled)
+    assertTrue(session.lastWasWebView)
+    assertEquals("https://example.com/article", session.lastUrl)
+    assertEquals(420, session.lastScrollY)
+
+    // When memory toggle is off, new history & session snapshots are not saved
+    BrowserStore.setRememberSessionEnabled(ctx, false)
+    BrowserStore.clearSessionState(ctx)
+    BrowserStore.recordSearch(ctx, "private query")
+    BrowserStore.saveSessionState(ctx, "https://private.test", "Private", 100, isWebViewActive = true)
+    assertFalse(BrowserStore.getSearchHistory(ctx).contains("private query"))
+    assertFalse(BrowserStore.getSessionState(ctx).lastWasWebView)
+
+    BrowserStore.setRememberSessionEnabled(ctx, true)
+    BrowserStore.clearAllBrowserMemory(ctx)
+    assertTrue(BrowserStore.getSearchHistory(ctx).isEmpty())
+    assertTrue(BrowserStore.getVisitedPages(ctx).isEmpty())
+  }
+
+  @Test
+  fun `keyboard browser panel opens inline search remembers navigation toggles translate and cleans up`() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    BrowserStore.clearAllBrowserMemory(ctx)
+    BrowserStore.setRememberSessionEnabled(ctx, true)
+    KeyboardPrefs.setBrowserHeightDp(ctx, 250)
+
+    assertTrue(KeyboardPrefs.VALID_FEATURE_IDS.contains("browser"))
+    assertTrue(KeyboardPrefs.DEFAULT_HUB_ORDER.contains("browser"))
+    assertNotNull(KeyboardFeaturePanels.descriptorFor("browser"))
+
+    val imeCtrl = Robolectric.buildService(KeyboardService::class.java)
+    val ime = imeCtrl.create().get()
+    ime.onCreateInputView()
+    val engine = ime.engine
+
+    // 1. Open browser panel -> defaults to SEARCH_HOME with INLINE_BROWSER typing focus
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.BROWSER)
+    assertEquals(KeyboardFeaturePanels.PanelMode.BROWSER, engine.activePanel)
+    assertEquals(android.view.View.VISIBLE, engine.browserPanel.visibility)
+    assertEquals(KeyboardBrowserPanel.SubView.SEARCH_HOME, engine.featurePanels.browserPanel.currentSubView)
+
+    // 2. Type query into inline search buffer and press Enter -> transitions to WEB_VIEW and saves session
+    engine.featurePanels.browserPanel.searchBuffer.setText("wikipedia.org")
+    engine.featurePanels.handleInlineEnter(KeyboardFeaturePanels.InputTarget.INLINE_BROWSER)
+
+    assertEquals(KeyboardBrowserPanel.SubView.WEB_VIEW, engine.featurePanels.browserPanel.currentSubView)
+    assertEquals(listOf("wikipedia.org"), BrowserStore.getSearchHistory(ctx))
+    val savedSession = BrowserStore.getSessionState(ctx)
+    assertTrue(savedSession.lastWasWebView)
+    assertEquals("https://wikipedia.org", savedSession.lastUrl)
+
+    // 3. Close and reopen browser panel -> remembers last open page in WEB_VIEW
+    engine.onCloseTopPanel()
+    assertEquals(android.view.View.GONE, engine.browserPanel.visibility)
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.BROWSER)
+    assertEquals(KeyboardBrowserPanel.SubView.WEB_VIEW, engine.featurePanels.browserPanel.currentSubView)
+
+    // 4. Verify translate toggle and copy URL work without popups or crashes
+    val copyBtn = findViewByContentDesc(engine.browserPanel, "Sao chép liên kết")
+    assertNotNull(copyBtn)
+    copyBtn!!.performClick()
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    assertEquals("https://wikipedia.org", cm.primaryClip?.getItemAt(0)?.text?.toString())
+
+    val translateBtn = findButtonWithText(engine.browserPanel, "Dịch")
+    assertNotNull(translateBtn)
+    translateBtn!!.performClick()
+    assertTrue(BrowserStore.isGoogleTranslateUrl(BrowserStore.getSessionState(ctx).lastUrl))
+    assertEquals("Gốc", translateBtn.text.toString())
+    translateBtn.performClick()
+    assertEquals("https://wikipedia.org", BrowserStore.getSessionState(ctx).lastUrl)
+
+    imeCtrl.destroy()
+  }
+
+  @Test
+  fun `language feature shows Ngon ngu icon opens Tieng Viet English picker and switches mode`() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    KeyboardPrefs.setVietnameseEnabled(ctx, true)
+
+    val desc = KeyboardFeaturePanels.descriptorFor("vi_en")
+    assertNotNull(desc)
+    assertEquals("Ngôn ngữ", desc!!.hubLabel)
+    assertEquals(GboardIcons.Type.LANGUAGE, desc.iconType)
+
+    // Verify new LANGUAGE vector icon draws cleanly
+    val bmp = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bmp)
+    val langDrawable = GboardIcons.drawable(GboardIcons.Type.LANGUAGE, Color.WHITE, 48)
+    langDrawable.setBounds(0, 0, 48, 48)
+    langDrawable.draw(canvas)
+
+    val imeCtrl = Robolectric.buildService(KeyboardService::class.java)
+    val ime = imeCtrl.create().get()
+    ime.onCreateInputView()
+    val engine = ime.engine
+
+    assertTrue(engine.isVietnameseMode())
+
+    // Opening Hub grid shows "Ngôn ngữ" tile and tapping triggers Language picker panel
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.HUB_GRID)
+    val hubTile = findViewByContentDesc(engine.hubPanel, "Ngôn ngữ")
+    assertNotNull(hubTile)
+
+    engine.featurePanels.triggerFeatureAction("vi_en")
+    assertEquals(KeyboardFeaturePanels.PanelMode.LANGUAGE, engine.getActiveLowerPanel())
+    assertEquals(android.view.View.VISIBLE, engine.languagePanel.visibility)
+
+    // Select English card -> turns off Vietnamese mode and closes panel
+    val enCard = findViewByContentDesc(engine.languagePanel, "English")
+    assertNotNull(enCard)
+    enCard!!.performClick()
+    assertFalse(engine.isVietnameseMode())
+    assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveLowerPanel())
+    assertEquals(android.view.View.GONE, engine.languagePanel.visibility)
+
+    // Reopen Language picker and select Tiếng Việt -> restores Vietnamese mode
+    engine.featurePanels.triggerFeatureAction("vi_en")
+    assertEquals(KeyboardFeaturePanels.PanelMode.LANGUAGE, engine.getActiveLowerPanel())
+    val viCard = findViewByContentDesc(engine.languagePanel, "Tiếng Việt")
+    assertNotNull(viCard)
+    viCard!!.performClick()
+    assertTrue(engine.isVietnameseMode())
+    assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveLowerPanel())
+
+    imeCtrl.destroy()
+  }
+
+  @Test
+  fun `hub 4-square tiles highlight active app panels and tapping again closes them`() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    KeyboardPrefs.setToolbarItems(ctx, listOf("emoji", "clipboard", "settings", "sound_haptic"))
+    KeyboardPrefs.setRightQuickPinItem(ctx, "")
+
+    val imeCtrl = Robolectric.buildService(KeyboardService::class.java)
+    val ime = imeCtrl.create().get()
+    ime.onCreateInputView()
+    val engine = ime.engine
+
+    val topPanelCases = listOf(
+      "ai" to KeyboardFeaturePanels.PanelMode.AI_CHAT,
+      "translate" to KeyboardFeaturePanels.PanelMode.TRANSLATE,
+      "notebook" to KeyboardFeaturePanels.PanelMode.NOTEBOOK,
+      "browser" to KeyboardFeaturePanels.PanelMode.BROWSER
+    )
+
+    for ((featureId, mode) in topPanelCases) {
+      // Open Hub and activate feature from Hub
+      engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.HUB_GRID)
+      engine.featurePanels.triggerFeatureAction(featureId)
+      assertEquals(mode, engine.getActiveTopPanel())
+
+      // Reopen Hub while top panel stays open -> active tile reports active and lights up
+      engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.HUB_GRID)
+      assertEquals(mode, engine.getActiveTopPanel())
+      assertEquals(KeyboardFeaturePanels.PanelMode.HUB_GRID, engine.getActiveLowerPanel())
+      assertTrue(engine.featurePanels.isFeatureCurrentlyActive(featureId))
+
+      // Tap the same tile again inside Hub -> turns off the active top panel
+      engine.featurePanels.triggerFeatureAction(featureId)
+      assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveTopPanel())
+      assertFalse(engine.featurePanels.isFeatureCurrentlyActive(featureId))
+    }
+
+    // Also verify number_row toggles active state cleanly inside Hub
+    val initialNumRow = engine.isShowNumberRow()
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.HUB_GRID)
+    assertEquals(initialNumRow, engine.featurePanels.isFeatureCurrentlyActive("number_row"))
+    engine.featurePanels.triggerFeatureAction("number_row")
+    assertEquals(!initialNumRow, engine.isShowNumberRow())
+    assertEquals(!initialNumRow, engine.featurePanels.isFeatureCurrentlyActive("number_row"))
+
+    imeCtrl.destroy()
+  }
+
+  @Test
+  fun `exiting lower sub-panels opened from Hub steps back to Hub before returning to main keyboard`() {
+    val imeCtrl = Robolectric.buildService(KeyboardService::class.java)
+    val ime = imeCtrl.create().get()
+    ime.onCreateInputView()
+    val engine = ime.engine
+
+    val subPanelsFromHub = listOf(
+      "vi_en" to KeyboardFeaturePanels.PanelMode.LANGUAGE,
+      "clipboard" to KeyboardFeaturePanels.PanelMode.CLIPBOARD,
+      "text_edit" to KeyboardFeaturePanels.PanelMode.TEXT_EDIT,
+      "mode" to KeyboardFeaturePanels.PanelMode.MODE,
+      "emoji" to KeyboardFeaturePanels.PanelMode.EMOJI,
+      "sound_haptic" to KeyboardFeaturePanels.PanelMode.SOUND_HAPTIC,
+      "font_size" to KeyboardFeaturePanels.PanelMode.FONT_SIZE,
+      "resize" to KeyboardFeaturePanels.PanelMode.RESIZE
+    )
+
+    for ((featureId, expectedMode) in subPanelsFromHub) {
+      // 1. Open Hub -> tap sub-panel
+      engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.HUB_GRID)
+      engine.featurePanels.triggerFeatureAction(featureId)
+      assertEquals(expectedMode, engine.getActiveLowerPanel())
+
+      // 2. Exit once -> returns to HUB_GRID (not main keyboard)
+      engine.onCloseLowerPanel()
+      assertEquals(KeyboardFeaturePanels.PanelMode.HUB_GRID, engine.getActiveLowerPanel())
+      assertEquals(android.view.View.VISIBLE, engine.hubPanel.visibility)
+
+      // 3. Exit second time from Hub -> returns to main keyboard
+      engine.onCloseLowerPanel()
+      assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveLowerPanel())
+      assertEquals(android.view.View.GONE, engine.hubPanel.visibility)
+
+      // 4. Direct open without Hub -> exiting once closes directly to main keyboard
+      engine.featurePanels.triggerFeatureAction(featureId)
+      assertEquals(expectedMode, engine.getActiveLowerPanel())
+      engine.onCloseLowerPanel()
+      assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveLowerPanel())
+    }
+
+    imeCtrl.destroy()
+  }
+
+  @Test
+  fun `top left arrow exits and turns off Gemini Browser and Notebook panels`() {
+    val imeCtrl = Robolectric.buildService(KeyboardService::class.java)
+    val ime = imeCtrl.create().get()
+    ime.onCreateInputView()
+    val engine = ime.engine
+
+    // 1. Gemini: arrow closes from CHAT, OVERVIEW ("Đoạn chat"), and SETTINGS
+    val aiPanel = engine.featurePanels.aiPanel
+    val aiBackBtn = findViewByContentDesc(engine.aiPanel, "Đóng Gemini")
+    assertNotNull(aiBackBtn)
+
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.AI_CHAT)
+    aiPanel.switchSubView(KeyboardAiPanel.SubView.OVERVIEW)
+    aiBackBtn!!.performClick()
+    assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveTopPanel())
+    assertEquals(android.view.View.GONE, engine.aiPanel.visibility)
+
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.AI_CHAT)
+    aiPanel.switchSubView(KeyboardAiPanel.SubView.SETTINGS)
+    aiBackBtn.performClick()
+    assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveTopPanel())
+
+    // 2. Browser: arrow on SEARCH_HOME closes Browser even when a page URL is already loaded
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.BROWSER)
+    engine.featurePanels.browserPanel.searchBuffer.setText("example.com")
+    engine.featurePanels.handleInlineEnter(KeyboardFeaturePanels.InputTarget.INLINE_BROWSER)
+    assertEquals(KeyboardBrowserPanel.SubView.WEB_VIEW, engine.featurePanels.browserPanel.currentSubView)
+
+    val searchBackBtn = findViewByContentDesc(engine.browserPanel, "Đóng trình duyệt")
+    assertNotNull(searchBackBtn)
+    // Open SEARCH_HOME via switchToSubView reflection to match tapping URL bar in screenshot 2
+    val switchMethod = KeyboardBrowserPanel::class.java.getDeclaredMethod(
+      "switchToSubView",
+      KeyboardBrowserPanel.SubView::class.java
+    ).apply { isAccessible = true }
+    switchMethod.invoke(engine.featurePanels.browserPanel, KeyboardBrowserPanel.SubView.SEARCH_HOME)
+    assertEquals(KeyboardBrowserPanel.SubView.SEARCH_HOME, engine.featurePanels.browserPanel.currentSubView)
+
+    val btnSearchBackField = KeyboardBrowserPanel::class.java.getDeclaredField("btnSearchBack").apply { isAccessible = true }
+    val btnSearchBack = btnSearchBackField.get(engine.featurePanels.browserPanel) as android.view.View
+    btnSearchBack.performClick()
+    assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveTopPanel())
+    assertEquals(android.view.View.GONE, engine.browserPanel.visibility)
+
+    // Reopen Browser (in WEB_VIEW with no history) -> tapping btnWebBack exits Browser instead of bouncing
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.BROWSER)
+    val btnWebBackField = KeyboardBrowserPanel::class.java.getDeclaredField("btnWebBack").apply { isAccessible = true }
+    val btnWebBack = btnWebBackField.get(engine.featurePanels.browserPanel) as android.view.View
+    btnWebBack.performClick()
+    assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveTopPanel())
+
+    // 3. NotebookLM: arrow closes Notebook panel cleanly
+    engine.onOpenPanel(KeyboardFeaturePanels.PanelMode.NOTEBOOK)
+    assertEquals(KeyboardFeaturePanels.PanelMode.NOTEBOOK, engine.getActiveTopPanel())
+    val nbBackBtn = findViewByContentDesc(engine.notebookPanel, "Đóng NotebookLM")
+    assertNotNull(nbBackBtn)
+    nbBackBtn!!.performClick()
+    assertEquals(KeyboardFeaturePanels.PanelMode.NONE, engine.getActiveTopPanel())
+    assertEquals(android.view.View.GONE, engine.notebookPanel.visibility)
+
+    imeCtrl.destroy()
+  }
+
+  @Test
+  fun `touch copy HUD keeps Cancel button unclipped even with long status text on narrow screen`() {
+    val a11yCtrl = Robolectric.buildService(TouchCopyAccessibilityService::class.java)
+    val a11y = a11yCtrl.create().get()
+    a11y.javaClass.superclass!!.getDeclaredMethod("onServiceConnected").apply { isAccessible = true }.invoke(a11y)
+
+    val buildHudMethod = TouchCopyAccessibilityService::class.java.getDeclaredMethod("buildHudPill").apply { isAccessible = true }
+    val hud = buildHudMethod.invoke(a11y) as android.widget.LinearLayout
+
+    val statusField = TouchCopyAccessibilityService::class.java.getDeclaredField("hudStatusLabel").apply { isAccessible = true }
+    val statusTv = statusField.get(a11y) as android.widget.TextView
+    statusTv.text = "Đã bắt: Đây là một đoạn văn bản rất dài để kiểm tra nút Huỷ không bị đẩy ra ngoài"
+
+    val widthSpec = android.view.View.MeasureSpec.makeMeasureSpec(340, android.view.View.MeasureSpec.EXACTLY)
+    val heightSpec = android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.AT_MOST)
+    hud.measure(widthSpec, heightSpec)
+    hud.layout(0, 0, hud.measuredWidth, hud.measuredHeight)
+
+    val cancelBtn = findButtonWithText(hud, "Huỷ")
+    val scanAllBtn = findButtonWithText(hud, "Quét hết")
+    assertNotNull(cancelBtn)
+    assertNotNull(scanAllBtn)
+    assertEquals(android.view.View.VISIBLE, cancelBtn!!.visibility)
+    assertTrue(cancelBtn.measuredWidth >= 46)
+    assertTrue(cancelBtn.right <= hud.measuredWidth)
+    assertTrue(scanAllBtn!!.measuredWidth > 0)
+
+    a11yCtrl.destroy()
+  }
+
+  private fun findViewByContentDesc(root: android.view.View, desc: String): android.view.View? {
+    if (desc == root.contentDescription?.toString()) return root
+    if (root is android.view.ViewGroup) {
+      for (i in 0 until root.childCount) {
+        findViewByContentDesc(root.getChildAt(i), desc)?.let { return it }
+      }
+    }
+    return null
+  }
+
+  private fun findButtonWithText(root: android.view.View, text: String): android.widget.Button? {
+    if (root is android.widget.Button && root.text?.toString() == text) return root
+    if (root is android.view.ViewGroup) {
+      for (i in 0 until root.childCount) {
+        findButtonWithText(root.getChildAt(i), text)?.let { return it }
+      }
+    }
+    return null
   }
 }

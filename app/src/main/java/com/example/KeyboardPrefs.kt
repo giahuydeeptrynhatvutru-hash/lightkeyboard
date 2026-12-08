@@ -86,6 +86,11 @@ object KeyboardPrefs {
     const val DEFAULT_AI_HEIGHT_DP = 156
     const val MAX_AI_HEIGHT_DP = 280
 
+    const val KEY_BROWSER_HEIGHT_DP = "browser_panel_height_dp"
+    const val MIN_BROWSER_HEIGHT_DP = 170
+    const val DEFAULT_BROWSER_HEIGHT_DP = 250
+    const val MAX_BROWSER_HEIGHT_DP = 460
+
     val GEMINI_MODEL_OPTIONS: List<Pair<String, String>> = listOf(
         "gemini-3.5-flash" to "Gemini 3.5 Flash",
         "gemini-3.8-flash" to "Gemini 3.8 Flash",
@@ -105,6 +110,7 @@ object KeyboardPrefs {
         "resize",
         "mode",
         "pin_keyboard",
+        "vi_en",
         "number_row",
         "emoji",
         "clipboard",
@@ -113,6 +119,7 @@ object KeyboardPrefs {
         "translate",
         "ai",
         "notebook",
+        "browser",
         "theme",
         "font",
         "font_size",
@@ -136,6 +143,7 @@ object KeyboardPrefs {
         "translate",
         "ai",
         "notebook",
+        "browser",
         "settings"
     )
     val VALID_HUB_IDS = DEFAULT_HUB_ORDER.toSet()
@@ -245,6 +253,26 @@ object KeyboardPrefs {
     fun setAiHeightDp(context: Context, dp: Int) {
         prefs(context).edit()
             .putInt(KEY_AI_HEIGHT_DP, dp.coerceIn(MIN_AI_HEIGHT_DP, maxSafeAiHeightDp(context)))
+            .apply()
+    }
+
+    fun maxSafeBrowserHeightDp(context: Context): Int {
+        val dm = context.resources.displayMetrics
+        val density = dm.density.coerceAtLeast(1f)
+        val screenHeightDp = (dm.heightPixels / density).toInt()
+        if (screenHeightDp <= 0) return MAX_BROWSER_HEIGHT_DP
+        val screenCapped = (screenHeightDp * 0.54f).toInt()
+        return screenCapped.coerceIn(MIN_BROWSER_HEIGHT_DP + 40, MAX_BROWSER_HEIGHT_DP)
+    }
+
+    fun getBrowserHeightDp(context: Context): Int {
+        return prefs(context).getInt(KEY_BROWSER_HEIGHT_DP, DEFAULT_BROWSER_HEIGHT_DP)
+            .coerceIn(MIN_BROWSER_HEIGHT_DP, maxSafeBrowserHeightDp(context))
+    }
+
+    fun setBrowserHeightDp(context: Context, dp: Int) {
+        prefs(context).edit()
+            .putInt(KEY_BROWSER_HEIGHT_DP, dp.coerceIn(MIN_BROWSER_HEIGHT_DP, maxSafeBrowserHeightDp(context)))
             .apply()
     }
 

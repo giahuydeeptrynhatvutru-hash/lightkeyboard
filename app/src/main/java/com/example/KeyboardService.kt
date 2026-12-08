@@ -1,16 +1,86 @@
 package com.example
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.drawable.Drawable
 import android.inputmethodservice.InputMethodService
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 
 class KeyboardService : InputMethodService(), KeyboardFeaturePanels.HostCallbacks {
+
+    companion object {
+        @Volatile
+        var activeInstance: KeyboardService? = null
+            private set
+
+        @Volatile
+        internal var pendingShowFromTileUntilMs: Long = 0L
+
+        @Volatile
+        internal var pausedForScreenToolUntilMs: Long = 0L
+
+        fun requestShowAfterTileCollapse() {
+            pendingShowFromTileUntilMs = System.currentTimeMillis() + 3000L
+        }
+
+        fun cancelPendingPinnedShow() {
+            pendingShowFromTileUntilMs = 0L
+            activeInstance?.cancelPinnedRetryRunnables()
+        }
+
+        fun pauseForScreenTool(durationMs: Long = 60_000L) {
+            pausedForScreenToolUntilMs = System.currentTimeMillis() + durationMs
+            activeInstance?.cancelPinnedRetryRunnables()
+        }
+
+        fun isCurrentlyPausedForScreenTool(): Boolean {
+            if (TouchCopyAccessibilityService.isPickModeActive ||
+                TouchCopyAccessibilityService.instance?.activeResultOverlay != null
+            ) {
+                return true
+            }
+            return System.currentTimeMillis() < pausedForScreenToolUntilMs
+        }
+
+        fun resumeAfterScreenTool(context: Context) {
+            pausedForScreenToolUntilMs = 0L
+            if (!KeyboardPrefs.isKeyboardPinned(context)) return
+            if (PinnedKeyboardOverlayHost.isActiveWindowAttached()) {
+                PinnedKeyboardOverlayHost.setTemporarilyHidden(false)
+                PinnedKeyboardOverlayHost.refreshIfShowing(context)
+                return
+            }
+            ensurePinnedImeShown(context)
+        }
+
+        fun ensurePinnedImeShown(context: Context) {
+            if (!KeyboardPrefs.isKeyboardPinned(context)) return
+            if (isCurrentlyPausedForScreenTool()) return
+            val svc = activeInstance
+            if (svc != null) {
+                svc.schedulePinnedImeShow(delayMs = 30L, allowOverlayFallback = true)
+            } else if (!PinnedKeyboardOverlayHost.show(context)) {
+                PinnedKeyboardOverlayService.setImeActive(context, false)
+            }
+        }
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    internal var isImeViewCurrentlyShown: Boolean = false
+        private set
+    private var currentInputPackageName: String = ""
+    private val pinnedShowRunnable = Runnable { attemptPinnedOrTileShow() }
+    private val pinnedSecondAttemptRunnable = Runnable { attemptPinnedOrTileShow() }
+    private val fallbackOverlayRunnable = Runnable { activateOverlayFallbackIfStillHidden() }
 
     internal lateinit var engine: LightKeyboardEngine
         private set
@@ -40,11 +110,13 @@ class KeyboardService : InputMethodService(), KeyboardFeaturePanels.HostCallback
     private lateinit var soundHapticPanel: LinearLayout
     private lateinit var fontSizePanel: LinearLayout
     private lateinit var modePanel: LinearLayout
+    private lateinit var languagePanel: LinearLayout
     private lateinit var translateLangPickerPanel: FrameLayout
     private lateinit var resizeOverlayView: FrameLayout
     private lateinit var translatePanel: LinearLayout
     private lateinit var aiPanel: LinearLayout
     private lateinit var notebookPanel: LinearLayout
+    private lateinit var browserPanel: LinearLayout
     private lateinit var pageAbcView: LinearLayout
     private lateinit var btnGridMenu: ImageButton
     private lateinit var btnRightQuickPin: ImageButton
@@ -54,6 +126,7 @@ class KeyboardService : InputMethodService(), KeyboardFeaturePanels.HostCallback
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         engine = LightKeyboardEngine(
             context = this,
             bridge = object : LightKeyboardEngine.HostBridge {
@@ -66,6 +139,7 @@ class KeyboardService : InputMethodService(), KeyboardFeaturePanels.HostCallback
                     this@KeyboardService.setInputView(newRoot)
                 }
                 override fun hideKeyboardForScreenTool() {
+                    pauseForScreenTool()
                     this@KeyboardService.requestHideSelf(0)
                 }
             }
@@ -75,6 +149,11 @@ class KeyboardService : InputMethodService(), KeyboardFeaturePanels.HostCallback
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        PinnedKeyboardOverlayHost.onHostDestroyed("ime")
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         if (::engine.isInitialized) {
             engine.destroy()
         }
@@ -112,11 +191,13 @@ class KeyboardService : InputMethodService(), KeyboardFeaturePanels.HostCallback
         soundHapticPanel = engine.soundHapticPanel
         fontSizePanel = engine.fontSizePanel
         modePanel = engine.modePanel
+        languagePanel = engine.languagePanel
         translateLangPickerPanel = engine.translateLangPickerPanel
         resizeOverlayView = engine.resizeOverlayView
         translatePanel = engine.translatePanel
         aiPanel = engine.aiPanel
         notebookPanel = engine.notebookPanel
+        browserPanel = engine.browserPanel
         pageAbcView = engine.pageAbcView
         btnGridMenu = engine.btnGridMenu
         btnRightQuickPin = engine.btnRightQuickPin
@@ -127,14 +208,33 @@ class KeyboardService : InputMethodService(), KeyboardFeaturePanels.HostCallback
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        currentInputPackageName = attribute?.packageName ?: ""
         engine.onStartInput(attribute, restarting)
+        val now = System.currentTimeMillis()
+        val fromTile = now < pendingShowFromTileUntilMs && currentInputPackageName != packageName
+        val pinned = KeyboardPrefs.isKeyboardPinned(this)
+        if ((fromTile || pinned) && !isPausedForExternalTool() && !isImeViewCurrentlyShown) {
+            schedulePinnedImeShow(delayMs = 16L, allowOverlayFallback = pinned)
+        }
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        isImeViewCurrentlyShown = true
+        pausedForScreenToolUntilMs = 0L
+        pendingShowFromTileUntilMs = 0L
+        cancelPinnedRetryRunnables()
         PinnedKeyboardOverlayService.setImeActive(this, true)
         engine.onStartInputView(info, restarting)
         syncEngineMirrors()
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        isImeViewCurrentlyShown = true
+        pendingShowFromTileUntilMs = 0L
+        cancelPinnedRetryRunnables()
+        PinnedKeyboardOverlayService.setImeActive(this, true)
     }
 
     override fun onFinishInput() {
@@ -144,15 +244,84 @@ class KeyboardService : InputMethodService(), KeyboardFeaturePanels.HostCallback
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        isImeViewCurrentlyShown = false
         engine.onWindowHidden()
-        PinnedKeyboardOverlayService.setImeActive(this, false)
+        handleImeHiddenForPinState()
     }
 
     override fun onWindowHidden() {
         super.onWindowHidden()
+        isImeViewCurrentlyShown = false
         engine.onWindowHidden()
-        PinnedKeyboardOverlayService.setImeActive(this, false)
         QuickShowImeActivity.notifyImeHiddenIfNeeded()
+        handleImeHiddenForPinState()
+    }
+
+    private fun handleImeHiddenForPinState() {
+        if (isPausedForExternalTool()) {
+            PinnedKeyboardOverlayService.markImeInactiveOnly()
+            if (PinnedKeyboardOverlayHost.isActiveWindowAttached()) {
+                PinnedKeyboardOverlayHost.setTemporarilyHidden(true)
+            }
+            return
+        }
+        if (KeyboardPrefs.isKeyboardPinned(this)) {
+            PinnedKeyboardOverlayService.markImeInactiveOnly()
+            schedulePinnedImeShow(delayMs = 80L, allowOverlayFallback = true)
+        } else {
+            PinnedKeyboardOverlayService.setImeActive(this, false)
+        }
+    }
+
+    private fun isPausedForExternalTool(): Boolean = isCurrentlyPausedForScreenTool()
+
+    internal fun cancelPinnedRetryRunnables() {
+        mainHandler.removeCallbacks(pinnedShowRunnable)
+        mainHandler.removeCallbacks(pinnedSecondAttemptRunnable)
+        mainHandler.removeCallbacks(fallbackOverlayRunnable)
+    }
+
+    internal fun schedulePinnedImeShow(delayMs: Long = 80L, allowOverlayFallback: Boolean = true) {
+        if (isPausedForExternalTool() || isImeViewCurrentlyShown) return
+        cancelPinnedRetryRunnables()
+        mainHandler.postDelayed(pinnedShowRunnable, delayMs)
+        mainHandler.postDelayed(pinnedSecondAttemptRunnable, delayMs + 120L)
+        if (allowOverlayFallback) {
+            mainHandler.postDelayed(fallbackOverlayRunnable, delayMs + 220L)
+        }
+    }
+
+    internal fun scheduleTileShowWatchdog() {
+        schedulePinnedImeShow(delayMs = 60L, allowOverlayFallback = true)
+    }
+
+    private fun attemptPinnedOrTileShow() {
+        val now = System.currentTimeMillis()
+        val fromTile = now < pendingShowFromTileUntilMs
+        val pinned = KeyboardPrefs.isKeyboardPinned(this)
+        if ((!pinned && !fromTile) || isPausedForExternalTool() || isImeViewCurrentlyShown) {
+            return
+        }
+        if (currentInputPackageName == packageName && QuickShowImeActivity.isHostActive()) {
+            return
+        }
+        attemptShowSelfForced()
+    }
+
+    internal fun attemptShowSelfForced() {
+        try {
+            @Suppress("DEPRECATION")
+            requestShowSelf(InputMethodManager.SHOW_FORCED)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun activateOverlayFallbackIfStillHidden() {
+        if (isImeViewCurrentlyShown || isPausedForExternalTool()) return
+        if (!KeyboardPrefs.isKeyboardPinned(this)) return
+        if (!PinnedKeyboardOverlayHost.show(this) && PinnedKeyboardOverlayService.canDrawOverlays(this)) {
+            PinnedKeyboardOverlayService.setImeActive(this, false)
+        }
     }
 
     override fun onUpdateSelection(
@@ -187,12 +356,16 @@ class KeyboardService : InputMethodService(), KeyboardFeaturePanels.HostCallback
 
     // HostCallbacks delegation
     override fun onCloseLowerPanel() = engine.onCloseLowerPanel()
+    override fun onCompleteLowerPanelAction() = engine.onCompleteLowerPanelAction()
     override fun onCloseTopPanel() = engine.onCloseTopPanel()
     override fun onOpenPanel(mode: KeyboardFeaturePanels.PanelMode) = engine.onOpenPanel(mode)
     override fun onSetInputTarget(target: KeyboardFeaturePanels.InputTarget) = engine.onSetInputTarget(target)
+    override fun getActiveTopPanel(): KeyboardFeaturePanels.PanelMode = engine.getActiveTopPanel()
+    override fun getActiveLowerPanel(): KeyboardFeaturePanels.PanelMode = engine.getActiveLowerPanel()
     override fun onToggleNumberRow() = engine.onToggleNumberRow()
     override fun isShowNumberRow(): Boolean = engine.isShowNumberRow()
     override fun onToggleViEn() = engine.onToggleViEn()
+    override fun onSetVietnameseMode(enabled: Boolean) = engine.onSetVietnameseMode(enabled)
     override fun isVietnameseMode(): Boolean = engine.isVietnameseMode()
     override fun onOpenSettings() = engine.onOpenSettings()
     override fun onOpenDestination(destination: String) = engine.onOpenDestination(destination)
@@ -224,5 +397,8 @@ class KeyboardService : InputMethodService(), KeyboardFeaturePanels.HostCallback
     override fun onKeyboardModeChanged(mode: String) = engine.onKeyboardModeChanged(mode)
     override fun onTogglePinKeyboard() = engine.onTogglePinKeyboard()
     override fun isKeyboardPinned(): Boolean = engine.isKeyboardPinned()
-    override fun onDismissKeyboardForScreenTool() = engine.onDismissKeyboardForScreenTool()
+    override fun onDismissKeyboardForScreenTool() {
+        pauseForScreenTool()
+        engine.onDismissKeyboardForScreenTool()
+    }
 }
